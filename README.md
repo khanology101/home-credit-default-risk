@@ -11,6 +11,8 @@ pinned: false
 short_description: Credit risk scoring, SHAP, CPLEX and a LangGraph RAG agent
 ---
 
+> **Work in progress.** The credit model is being retrained without protected attributes (gender, age, family status), and the portfolio return is being recalculated with amortised interest. Current metrics will change.
+
 # Credit Decisioning System
 
 End-to-end ML system for credit risk scoring, portfolio optimization, and agentic explainability.
