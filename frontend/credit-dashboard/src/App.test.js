@@ -28,7 +28,7 @@ test('renders navigation and the portfolio dashboard', async () => {
     assumptions: { candidates: 500, budget: 10_000_000, loan_rate_nominal_annual: 0.12, loan_rate_effective_annual: 0.1268 },
     caps: { '10%': cap(0.10, 20, 0.115), '5%': cap(0.05, 28, 0.1082), '2%': cap(0.02, 47, 0.081) },
     robustness: { samples: 50, expected_annualised_return_effective: { median: 0.108, p5: 0.105, p95: 0.112 } },
-    backtest: { loan_selections: 1467, avg_predicted_pd: 0.0307, actual_default_rate: 0.0389, defaults: 57 },
+    backtest: { distinct_loans: 1231, avg_predicted_pd: 0.0309, actual_default_rate: 0.0398, defaults: 49 },
   } });
   renderApp();
   expect(screen.getByRole('button', { name: /dashboard/i })).toBeInTheDocument();

@@ -134,22 +134,22 @@
     }
   },
   "backtest": {
-    "loan_selections": 1467,
-    "unique_loans": 1231,
-    "defaults": 57,
-    "avg_predicted_pd": 0.0307,
-    "actual_default_rate": 0.0389,
+    "distinct_loans": 1231,
+    "loan_selections_across_samples": 1467,
+    "defaults": 49,
+    "avg_predicted_pd": 0.0309,
+    "actual_default_rate": 0.0398,
     "actual_default_rate_95ci": [
-      0.0301,
-      0.05
+      0.0302,
+      0.0522
     ],
     "actual_clearly_higher_than_predicted": false,
-    "selected_by_band": {
-      "AUTO-APPROVE": 1445,
-      "MANUAL REVIEW": 22,
+    "distinct_loans_by_band": {
+      "AUTO-APPROVE": 1212,
+      "MANUAL REVIEW": 19,
       "SENIOR REVIEW": 0,
       "DECLINED": 0
     },
-    "note": "Samples are drawn independently from the same test pool, so a loan can be selected in more than one sample; loan_selections counts every selection."
+    "note": "Computed on distinct loans: a loan selected in several samples counts once. The 95% interval is a Wilson interval for the actual default rate."
   }
 }

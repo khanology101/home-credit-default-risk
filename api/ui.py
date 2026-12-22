@@ -211,9 +211,9 @@ random candidate samples it ranged {r['p5']:.2%} to {r['p95']:.2%} (5th to 95th 
 |---|---|---|---|---|---|
 {rows}
 
-**Backtest:** across {bt['loan_selections']:,} selected loans in those samples, predicted default {bt['avg_predicted_pd']:.2%},
-actual {bt['actual_default_rate']:.2%} ({bt['defaults']} defaults; 95% interval {bt['actual_default_rate_95ci'][0]:.2%} to
-{bt['actual_default_rate_95ci'][1]:.2%}).
+**Backtest:** across the {bt['distinct_loans']:,} distinct loans selected in those samples, predicted default
+{bt['avg_predicted_pd']:.2%}, actual {bt['actual_default_rate']:.2%} ({bt['defaults']} defaults; 95% interval
+{bt['actual_default_rate_95ci'][0]:.2%} to {bt['actual_default_rate_95ci'][1]:.2%}).
 
 <sub>Assumptions: monthly instalments amortise each loan at {a['loan_rate_nominal_annual']:.0%}; a defaulting loan pays
 nothing and recovers {1 - a['loss_given_default']:.0%} of principal at month {a['recovery_month']}; PD read as

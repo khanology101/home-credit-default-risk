@@ -174,17 +174,19 @@ def main():
     q = lambda col: {"median": round(float(r[col].median()), 4), "p5": round(float(r[col].quantile(.05)), 4),  # noqa: E731
                      "p95": round(float(r[col].quantile(.95)), 4)}
     allsel = pd.concat(chosen)
-    k, n = int(allsel["defaulted"].sum()), len(allsel)
+    # Samples overlap, so count each distinct loan once: the interval assumes independent loans
+    distinct = allsel[~allsel.index.duplicated()]
+    k, n = int(distinct["defaulted"].sum()), len(distinct)
     lo, hi = wilson(k, n)
-    pred = float(allsel["pd"].mean())
+    pred = float(distinct["pd"].mean())
     backtest = {
-        "loan_selections": n, "unique_loans": int(allsel.index.nunique()), "defaults": k,
+        "distinct_loans": n, "loan_selections_across_samples": len(allsel), "defaults": k,
         "avg_predicted_pd": round(pred, 4), "actual_default_rate": round(k / n, 4),
         "actual_default_rate_95ci": [round(lo, 4), round(hi, 4)],
         "actual_clearly_higher_than_predicted": bool(lo > pred),
-        "selected_by_band": {b: int((allsel["band"] == b).sum()) for b in BANDS},
-        "note": "Samples are drawn independently from the same test pool, so a loan can be selected in "
-                "more than one sample; loan_selections counts every selection.",
+        "distinct_loans_by_band": {b: int((distinct["band"] == b).sum()) for b in BANDS},
+        "note": "Computed on distinct loans: a loan selected in several samples counts once. The 95% "
+                "interval is a Wilson interval for the actual default rate.",
     }
 
     summary = {

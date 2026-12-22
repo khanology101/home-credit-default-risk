@@ -114,7 +114,7 @@ export default function Dashboard() {
           percentile, median {pct(rob.median)}).
         </p>
         <p>
-          Backtest: across {bt.loan_selections.toLocaleString()} selected loans, predicted
+          Backtest: across {bt.distinct_loans.toLocaleString()} distinct selected loans, predicted
           default {pct(bt.avg_predicted_pd)}, actual {pct(bt.actual_default_rate)} ({bt.defaults} defaults).
         </p>
       </div>

@@ -100,13 +100,12 @@ manual-review bands.
 expected annualised return of 10.84% median (10.48% to 11.17%, 5th to 95th percentile),
 29 loans (26 to 32) and 9.995M capital used (9.984M to 9.999M).
 
-**Backtest:** across those 50 samples, 1,467 loans were selected (1,231 distinct; samples are
-drawn from the same test pool, so a loan can be selected more than once). Their average predicted
-default was 3.07%; 57 defaulted, an actual rate of 3.89% (95% interval 3.01% to 5.00%, treating
-selections as independent). Actual defaults are about a quarter higher than predicted. The
-interval still includes the prediction, so this isn't conclusive, but optimisers select the loans
-whose risk the model rates lowest, so some underestimate is expected and returns may be lower than
-shown.
+**Backtest:** the 50 samples selected 1,231 distinct loans (1,467 selections; samples are drawn
+from the same test pool, so a loan can be chosen more than once, and each distinct loan is counted
+once here). Their average predicted default was 3.09%; 49 defaulted, an actual rate of 3.98% (95%
+interval 3.02% to 5.22%). Actual defaults are about 29% higher than predicted. The interval still
+includes the prediction, so this isn't conclusive, but optimisers select the loans whose risk the
+model rates lowest, so some underestimate is expected and returns may be lower than shown.
 
 **Assumptions:** monthly instalments (`AMT_ANNUITY`) amortise each loan at 12% a year, which sets
 its term (median 22.4 months; terms over 360 months are excluded, none occurred); a loan whose
