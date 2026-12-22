@@ -1,0 +1,155 @@
+{
+  "description": "Aggregate-only summary of the CPLEX loan-portfolio optimization. No applicant IDs or per-loan rows.",
+  "currency": "dataset units (unspecified; not dollars)",
+  "model_sha256": "28491a5ba477f40343d1b77f88a2a8d99a64adb97be77709e0834249f4a2525f",
+  "assumptions": {
+    "loan_rate_nominal_annual": 0.12,
+    "loan_rate_effective_annual": 0.1268,
+    "loss_given_default": 0.6,
+    "recovery_month": 12,
+    "budget": 10000000,
+    "min_loans": 20,
+    "max_pd": 0.35,
+    "max_term_months": 360,
+    "candidates": 500,
+    "term": "the term that amortises the loan at 12% given its instalment",
+    "default_timing": "no instalments paid; (1 - LGD) of principal recovered at month 12",
+    "objective": "maximise total expected profit",
+    "return": "expected annualised return = monthly IRR of expected cash flows compounded over 12 months (effective rate), before funding and operating costs"
+  },
+  "published_cap": "5%",
+  "caps": {
+    "5%": {
+      "per_loan_cap_share": 0.05,
+      "per_loan_cap": 500000.0,
+      "loans_selected": 28,
+      "capital_deployed": 9999180.0,
+      "budget_used_share": 0.9999,
+      "expected_profit": 1410079.0,
+      "expected_profit_per_unit_capital_over_loan_life": 0.141,
+      "expected_annualised_return_effective": 0.1082,
+      "expected_annualised_return_nominal": 0.1032,
+      "avg_predicted_pd": 0.0316,
+      "capital_weighted_predicted_pd": 0.0318,
+      "avg_term_months": 30.0,
+      "selected_by_band": {
+        "AUTO-APPROVE": 28,
+        "MANUAL REVIEW": 0,
+        "SENIOR REVIEW": 0,
+        "DECLINED": 0
+      },
+      "candidates_excluded": {
+        "never repays at 12%": 0,
+        "term over 360 months": 0,
+        "PD over 35%": 10,
+        "over per-loan cap": 253
+      },
+      "budget_binding": true,
+      "all_profitable_eligible_candidates_selected": false,
+      "cap_binding": true,
+      "min_loans_binding": false,
+      "pd_limit_binding": false
+    },
+    "10%": {
+      "per_loan_cap_share": 0.1,
+      "per_loan_cap": 1000000.0,
+      "loans_selected": 20,
+      "capital_deployed": 9992412.0,
+      "budget_used_share": 0.9992,
+      "expected_profit": 2037666.0,
+      "expected_profit_per_unit_capital_over_loan_life": 0.2039,
+      "expected_annualised_return_effective": 0.1165,
+      "expected_annualised_return_nominal": 0.1107,
+      "avg_predicted_pd": 0.0255,
+      "capital_weighted_predicted_pd": 0.023,
+      "avg_term_months": 34.6,
+      "selected_by_band": {
+        "AUTO-APPROVE": 20,
+        "MANUAL REVIEW": 0,
+        "SENIOR REVIEW": 0,
+        "DECLINED": 0
+      },
+      "candidates_excluded": {
+        "never repays at 12%": 0,
+        "term over 360 months": 0,
+        "PD over 35%": 10,
+        "over per-loan cap": 82
+      },
+      "budget_binding": true,
+      "all_profitable_eligible_candidates_selected": false,
+      "cap_binding": true,
+      "min_loans_binding": true,
+      "pd_limit_binding": false
+    },
+    "2%": {
+      "per_loan_cap_share": 0.02,
+      "per_loan_cap": 200000.0,
+      "loans_selected": 47,
+      "capital_deployed": 7155153.0,
+      "budget_used_share": 0.7155,
+      "expected_profit": 438055.0,
+      "expected_profit_per_unit_capital_over_loan_life": 0.0612,
+      "expected_annualised_return_effective": 0.0809,
+      "expected_annualised_return_nominal": 0.0781,
+      "avg_predicted_pd": 0.0469,
+      "capital_weighted_predicted_pd": 0.0475,
+      "avg_term_months": 17.3,
+      "selected_by_band": {
+        "AUTO-APPROVE": 45,
+        "MANUAL REVIEW": 2,
+        "SENIOR REVIEW": 0,
+        "DECLINED": 0
+      },
+      "candidates_excluded": {
+        "never repays at 12%": 0,
+        "term over 360 months": 0,
+        "PD over 35%": 10,
+        "over per-loan cap": 436
+      },
+      "budget_binding": false,
+      "all_profitable_eligible_candidates_selected": true,
+      "cap_binding": true,
+      "min_loans_binding": false,
+      "pd_limit_binding": false
+    }
+  },
+  "robustness": {
+    "cap": "5%",
+    "samples": 50,
+    "seeds": "1000-1049",
+    "expected_annualised_return_effective": {
+      "median": 0.1084,
+      "p5": 0.1048,
+      "p95": 0.1117
+    },
+    "loans_selected": {
+      "median": 29.0,
+      "p5": 26.45,
+      "p95": 32.0
+    },
+    "capital_deployed": {
+      "median": 9995494.5,
+      "p5": 9984246.75,
+      "p95": 9999391.5
+    }
+  },
+  "backtest": {
+    "loan_selections": 1467,
+    "unique_loans": 1231,
+    "defaults": 57,
+    "avg_predicted_pd": 0.0307,
+    "actual_default_rate": 0.0389,
+    "actual_default_rate_95ci": [
+      0.0301,
+      0.05
+    ],
+    "actual_clearly_higher_than_predicted": false,
+    "selected_by_band": {
+      "AUTO-APPROVE": 1445,
+      "MANUAL REVIEW": 22,
+      "SENIOR REVIEW": 0,
+      "DECLINED": 0
+    },
+    "note": "Samples are drawn independently from the same test pool, so a loan can be selected in more than one sample; loan_selections counts every selection."
+  }
+}

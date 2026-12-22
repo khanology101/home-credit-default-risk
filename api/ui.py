@@ -176,12 +176,48 @@ def portfolio_md() -> str:
         return f"## Portfolio (CPLEX optimization)\n_{e}_\n"
     except Exception as e:
         return f"## Portfolio (CPLEX optimization)\n_Portfolio results could not be read ({type(e).__name__})._\n"
-    return f"""## Portfolio (CPLEX optimization, $10M budget, 500 candidate loans)
-| Loans approved | Capital deployed | Return on capital | Avg default probability |
-|---|---|---|---|
-| **{p['loans_approved']}** of {p['loans_approved'] + p['loans_rejected']} | **${p['capital_deployed'] / 1e6:.2f}M** | **{p['return_on_capital']:.2%}** | **{p['avg_default_prob']:.2%}** |
+    a, rob, bt = p["assumptions"], p["robustness"], p["backtest"]
+    pub = p["caps"][p["published_cap"]]
+    units = lambda v: f"{v / 1e6:.2f}M"  # noqa: E731
 
-Risk-adjusted return: ${p['total_risk_adj_return']:,.0f}
+    def binding(c):
+        names = [n for k, n in (("budget_binding", "budget"), ("cap_binding", "per-loan cap"),
+                                ("min_loans_binding", "minimum 20 loans"), ("pd_limit_binding", "35% PD limit"))
+                 if c.get(k)]
+        return ", ".join(names) or "none"
+
+    rows = "\n".join(
+        f"| {k}{' (published)' if k == p['published_cap'] else ''} | {c['loans_selected']} | {units(c['capital_deployed'])} "
+        f"({c['budget_used_share']:.0%}) | {c['expected_annualised_return_effective']:.2%} | {c['avg_predicted_pd']:.2%} | "
+        f"{binding(c)} |"
+        for k, c in sorted(p["caps"].items(), key=lambda kv: -kv[1]["per_loan_cap_share"]))
+    r = rob["expected_annualised_return_effective"]
+    stale = "" if p.get("matches_deployed_model") else \
+        "\n> These results were computed with a different model than the one being served.\n"
+    return f"""## Portfolio (CPLEX optimization)
+{stale}
+Budget {units(a['budget'])} across {a['candidates']} candidate loans, per-loan cap {p['published_cap']} of budget.
+Amounts are in the dataset's currency units (unspecified).
+
+| Loans selected | Capital deployed | Expected annualised return* | Average predicted PD |
+|---|---|---|---|
+| **{pub['loans_selected']}** of {a['candidates']} | **{units(pub['capital_deployed'])}** | **{pub['expected_annualised_return_effective']:.2%}** | **{pub['avg_predicted_pd']:.2%}** |
+
+\\* Effective annual rate, before funding and operating costs; the loans themselves are priced at
+{a['loan_rate_nominal_annual']:.0%} nominal = {a['loan_rate_effective_annual']:.2%} effective. Over {rob['samples']} other
+random candidate samples it ranged {r['p5']:.2%} to {r['p95']:.2%} (5th to 95th percentile, median {r['median']:.2%}).
+
+| Per-loan cap | Loans | Capital used | Expected annualised return* | Avg predicted PD | Binding constraints |
+|---|---|---|---|---|---|
+{rows}
+
+**Backtest:** across {bt['loan_selections']:,} selected loans in those samples, predicted default {bt['avg_predicted_pd']:.2%},
+actual {bt['actual_default_rate']:.2%} ({bt['defaults']} defaults; 95% interval {bt['actual_default_rate_95ci'][0]:.2%} to
+{bt['actual_default_rate_95ci'][1]:.2%}).
+
+<sub>Assumptions: monthly instalments amortise each loan at {a['loan_rate_nominal_annual']:.0%}; a defaulting loan pays
+nothing and recovers {1 - a['loss_given_default']:.0%} of principal at month {a['recovery_month']}; PD read as
+lifetime default probability; objective = total expected profit.</sub>
 """
 
 
@@ -209,7 +245,7 @@ def dashboard_md() -> str:
 
 with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as demo:
     gr.Markdown("# Credit Decisioning System\nXGBoost scoring · SHAP explanations · "
-                "CPLEX portfolio optimization · LangGraph + Ollama RAG agent")
+                "CPLEX portfolio optimization · LangGraph RAG agent on a local open-weights LLM")
 
     with gr.Tab("Dashboard"):
         dash = gr.Markdown()

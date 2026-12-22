@@ -16,7 +16,7 @@ from langgraph.graph import END, StateGraph
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
-PORTFOLIO = ROOT / "data" / "portfolio"
+PORTFOLIO_SUMMARY = ROOT / "models" / "portfolio_summary.json"  # aggregates only
 
 # LLM backend: "llamacpp" runs GGUF models in-process; "ollama" talks to a local Ollama server
 # (local development); "none" loads no LLM (scripts and tests; the agent uses its fallback text).
@@ -222,26 +222,19 @@ def explain(raw: dict, top: int = 10) -> dict:
 
 
 class PortfolioUnavailable(RuntimeError):
-    """The portfolio optimization output isn't present (it's local-only, not committed)."""
+    """The portfolio summary file isn't present."""
 
 
 def portfolio_summary() -> dict:
-    files = [PORTFOLIO / "approved_loans.csv", PORTFOLIO / "rejected_loans.csv"]
-    missing = [f.name for f in files if not f.exists()]
-    if missing:
+    """Aggregate-only portfolio results written by scripts/portfolio.py (no per-loan data)."""
+    if not PORTFOLIO_SUMMARY.exists():
         raise PortfolioUnavailable(
-            f"Portfolio results are not available on this deployment (missing {', '.join(missing)}). "
-            "Run scripts/build_artifacts.py locally to generate them.")
-    approved, rejected = (pd.read_csv(f) for f in files)
-    return {
-        "loans_approved": len(approved),
-        "loans_rejected": len(rejected),
-        "capital_deployed": round(float(approved["loan_amount"].sum()), 2),
-        "avg_default_prob": round(float(approved["default_prob"].mean()), 4),
-        "total_risk_adj_return": round(float(approved["risk_adj_return"].sum()), 2),
-        "return_on_capital": round(float(approved["risk_adj_return"].sum()
-                                         / approved["loan_amount"].sum()), 4),
-    }
+            f"Portfolio results are not available on this deployment (missing {PORTFOLIO_SUMMARY.name}). "
+            "Run scripts/portfolio.py locally to generate it.")
+    summary = json.loads(PORTFOLIO_SUMMARY.read_text())
+    # Flag a summary computed with a different model than the one being served
+    summary["matches_deployed_model"] = summary.get("model_sha256") == METRICS.get("model_sha256")
+    return summary
 
 
 # ------------------------------------------------------------------ RAG agent

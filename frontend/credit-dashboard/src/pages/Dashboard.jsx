@@ -2,6 +2,14 @@ import { useEffect, useState } from 'react';
 import { getPortfolio, healthCheck } from '../api';
 import StatCard from '../components/StatCard';
 
+const pct = (v, d = 2) => `${(v * 100).toFixed(d)}%`;
+const units = v => `${(v / 1_000_000).toFixed(2)}M`;  // dataset currency units, unspecified
+
+const BINDING = [
+  ['budget_binding', 'budget'], ['cap_binding', 'per-loan cap'],
+  ['min_loans_binding', 'minimum 20 loans'], ['pd_limit_binding', '35% PD limit'],
+];
+
 export default function Dashboard() {
   const [portfolio, setPortfolio] = useState(null);
   const [health,    setHealth]    = useState(null);
@@ -25,6 +33,11 @@ export default function Dashboard() {
     </div>
   );
 
+  const a   = portfolio?.assumptions;
+  const pub = portfolio?.caps?.[portfolio?.published_cap];
+  const rob = portfolio?.robustness?.expected_annualised_return_effective;
+  const bt  = portfolio?.backtest;
+
   return (
     <div className="space-y-6">
       <div>
@@ -37,55 +50,73 @@ export default function Dashboard() {
         </p>
       </div>
 
-      {portfolioError ? (
+      {portfolioError || !pub ? (
         <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 text-sm text-yellow-800">
-          {portfolioError}
+          {portfolioError || 'Portfolio results are unavailable.'}
         </div>
       ) : (<>
+      {!portfolio.matches_deployed_model && (
+        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-3 text-xs text-yellow-800">
+          These results were computed with a different model than the one being served.
+        </div>
+      )}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
-          title="Loans Approved"
-          value={portfolio?.loans_approved}
-          subtitle={`of ${portfolio?.loans_approved + portfolio?.loans_rejected} evaluated`}
+          title="Loans Selected"
+          value={pub.loans_selected}
+          subtitle={`of ${a.candidates} candidates, cap ${portfolio.published_cap} per loan`}
           color="primary"
         />
         <StatCard
           title="Capital Deployed"
-          value={`$${(portfolio?.capital_deployed / 1_000_000).toFixed(2)}M`}
-          subtitle="Total loan book"
+          value={units(pub.capital_deployed)}
+          subtitle={`of ${units(a.budget)} budget (dataset currency units)`}
           color="success"
         />
         <StatCard
-          title="Return on Capital"
-          value={`${(portfolio?.return_on_capital * 100).toFixed(2)}%`}
-          subtitle="Risk-adjusted"
+          title="Expected Annualised Return"
+          value={pct(pub.expected_annualised_return_effective)}
+          subtitle="Effective rate, before funding and operating costs"
           color="warning"
         />
         <StatCard
-          title="Avg Default Prob"
-          value={`${(portfolio?.avg_default_prob * 100).toFixed(2)}%`}
-          subtitle="Portfolio weighted"
+          title="Avg Predicted PD"
+          value={pct(pub.avg_predicted_pd)}
+          subtitle="Selected loans"
           color="danger"
         />
       </div>
 
-      <div className="bg-white rounded-xl shadow p-6">
-        <h2 className="text-lg font-semibold text-gray-700 mb-4">Portfolio Summary</h2>
-        <div className="grid grid-cols-2 gap-4 text-sm">
-          {[
-            ['Loans Approved',        portfolio?.loans_approved],
-            ['Loans Rejected',        portfolio?.loans_rejected],
-            ['Capital Deployed',      `$${portfolio?.capital_deployed?.toLocaleString()}`],
-            ['Risk-Adj Return',       `$${portfolio?.total_risk_adj_return?.toLocaleString()}`],
-            ['Avg Default Prob',      `${(portfolio?.avg_default_prob * 100).toFixed(2)}%`],
-            ['Return on Capital',     `${(portfolio?.return_on_capital * 100).toFixed(2)}%`],
-          ].map(([label, val]) => (
-            <div key={label} className="flex justify-between border-b pb-2">
-              <span className="text-gray-500">{label}</span>
-              <span className="font-semibold text-gray-800">{val}</span>
-            </div>
-          ))}
-        </div>
+      <div className="bg-white rounded-xl shadow p-6 space-y-3 text-sm text-gray-600">
+        <h2 className="text-lg font-semibold text-gray-700">Per-loan cap comparison</h2>
+        <table className="w-full text-left">
+          <thead className="text-xs uppercase text-gray-400">
+            <tr><th>Cap</th><th>Loans</th><th>Capital used</th><th>Expected annualised return</th><th>Binding</th></tr>
+          </thead>
+          <tbody>
+            {Object.entries(portfolio.caps)
+              .sort(([, x], [, y]) => y.per_loan_cap_share - x.per_loan_cap_share)
+              .map(([cap, c]) => (
+                <tr key={cap} className={`border-t ${cap === portfolio.published_cap ? 'font-semibold text-gray-800' : ''}`}>
+                  <td className="py-1">{cap}{cap === portfolio.published_cap ? ' (published)' : ''}</td>
+                  <td>{c.loans_selected}</td>
+                  <td>{units(c.capital_deployed)} ({pct(c.budget_used_share, 0)})</td>
+                  <td>{pct(c.expected_annualised_return_effective)}</td>
+                  <td>{BINDING.filter(([k]) => c[k]).map(([, n]) => n).join(', ') || 'none'}</td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+        <p>
+          Loans are priced at {pct(a.loan_rate_nominal_annual, 0)} nominal
+          = {pct(a.loan_rate_effective_annual)} effective. Over {portfolio.robustness.samples} other
+          random candidate samples the expected annualised return ranged {pct(rob.p5)} to {pct(rob.p95)} (5th–95th
+          percentile, median {pct(rob.median)}).
+        </p>
+        <p>
+          Backtest: across {bt.loan_selections.toLocaleString()} selected loans, predicted
+          default {pct(bt.avg_predicted_pd)}, actual {pct(bt.actual_default_rate)} ({bt.defaults} defaults).
+        </p>
       </div>
       </>)}
     </div>

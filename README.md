@@ -11,8 +11,6 @@ pinned: false
 short_description: Credit risk scoring, SHAP, CPLEX and a LangGraph RAG agent
 ---
 
-> **Work in progress.** The credit model has been retrained without protected attributes (gender, age, family status); see Results. The portfolio return is being recalculated with amortised interest, so the portfolio figures below still come from the previous model and will change.
-
 # Credit Decisioning System
 
 End-to-end ML system for credit risk scoring, portfolio optimization, and agentic explainability.
@@ -75,8 +73,47 @@ scores 1 and 3, employment years, occupation) may be left blank and are passed t
 missing. On validation data, blanking all four at once keeps the mean predicted PD at 7.67%
 (actual 8.07%) and lowers AUC from 0.761 to 0.717.
 
-Portfolio (previous model, being recalculated): 20 of 500 candidate loans selected, 10M
-deployed, 31.84% risk-adjusted return on capital, 2.32% average PD.
+## Portfolio optimization
+CPLEX selects loans from 500 candidates (random test-set applicants the model never saw) to
+maximise total expected profit within a budget of 10M, using model C's default probabilities
+(`scripts/portfolio.py`). Amounts are in the dataset's currency units, which are unspecified;
+they are not dollars.
+
+**Published result: per-loan cap of 5% of the budget.**
+
+| Per-loan cap | Loans | Capital used | Expected annualised return | Avg predicted PD | Binding constraints |
+|---|---|---|---|---|---|
+| 10% | 20 | 9.99M (100%) | 11.65% | 2.55% | budget, per-loan cap, minimum 20 loans |
+| **5% (published)** | **28** | **10.00M (100%)** | **10.82%** | **3.16%** | budget, per-loan cap |
+| 2% | 47 | 7.16M (72%) | 8.09% | 4.69% | per-loan cap |
+
+The **expected annualised return** is an effective annual rate, before funding and operating
+costs: the monthly IRR of the selected loans' expected cash flows, compounded over 12 months. It
+compares with the loans' own rate of 12% nominal = 12.68% effective; the gap is expected credit
+losses. (Expressed as a nominal rate the 5% result is 10.32%.) A tighter cap spreads the budget
+over more, smaller loans at lower expected profit; at 2% the 500 candidates run out of profitable
+loans under the cap, so 28% of the budget stays unused. The 35% PD limit never binds, because
+loans above it are unprofitable anyway. All selected loans fall in the auto-approve or
+manual-review bands.
+
+**Robustness:** repeating the 5% portfolio on 50 other random samples of 500 candidates gives an
+expected annualised return of 10.84% median (10.48% to 11.17%, 5th to 95th percentile),
+29 loans (26 to 32) and 9.995M capital used (9.984M to 9.999M).
+
+**Backtest:** across those 50 samples, 1,467 loans were selected (1,231 distinct; samples are
+drawn from the same test pool, so a loan can be selected more than once). Their average predicted
+default was 3.07%; 57 defaulted, an actual rate of 3.89% (95% interval 3.01% to 5.00%, treating
+selections as independent). Actual defaults are about a quarter higher than predicted. The
+interval still includes the prediction, so this isn't conclusive, but optimisers select the loans
+whose risk the model rates lowest, so some underestimate is expected and returns may be lower than
+shown.
+
+**Assumptions:** monthly instalments (`AMT_ANNUITY`) amortise each loan at 12% a year, which sets
+its term (median 22.4 months; terms over 360 months are excluded, none occurred); a loan whose
+instalment doesn't cover the monthly interest would never repay and is flagged and excluded (none
+in this data at 12%); the model's PD is read as the probability of default over the loan's life;
+a defaulting loan pays nothing and recovers 40% of its principal at month 12 (60% loss given
+default); at least 20 loans; PD above 35% excluded (the policy's decline band).
 
 ## Fairness and limitations
 This is an **offline fairness audit** of the test set, run once
@@ -152,10 +189,9 @@ pip install -r requirements-notebooks.txt     # + notebooks and model training
 
 ### 2. Start the app
 The trained model and the other small artifacts it needs are committed in `models/`, so the
-app runs without the dataset. The portfolio view reads `data/portfolio/`, which holds
-per-applicant rows and is kept out of git and the Space; it is created locally by the portfolio
-optimization (being reworked, see the notice above). Without it, `/portfolio` returns HTTP 503
-and the dashboard says so.
+app runs without the dataset. The portfolio view reads `models/portfolio_summary.json`, which
+holds aggregates only (no applicant IDs or per-loan rows); without it, `/portfolio` returns HTTP
+503 and the dashboards say so.
 
 **Exactly as on the Space** (llama.cpp; downloads the GGUF models on first start):
 ```bash
@@ -188,7 +224,11 @@ Set `REACT_APP_API_URL` to point it at another API address.
    It writes the model, `categories.json`, `feature_defaults.json` and `metrics.json` together
    (`tests/test_artifacts.py` fails if they don't match). Feature engineering is shared with the
    experiment in `scripts/features.py`.
-3. To repeat the A/B/C comparison and the fairness audit (also needs notebook 02's
+3. Recompute the portfolio summary (needs CPLEX: `pip install -r requirements-notebooks.txt`):
+   ```bash
+   python scripts/portfolio.py             # writes models/portfolio_summary.json (aggregates only)
+   ```
+4. To repeat the A/B/C comparison and the fairness audit (also needs notebook 02's
    `data/processed/application_processed.csv` for model A):
    ```bash
    python scripts/retrain_experiment.py    # writes models/candidates/, not the deployed files

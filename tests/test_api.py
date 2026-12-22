@@ -1,7 +1,6 @@
 """REST API: input rules, missing values, removed features, portfolio and agent fallback."""
 import math
 
-import pandas as pd
 import pytest
 
 
@@ -86,21 +85,37 @@ def test_stale_ratio_is_recomputed(client, applicant):
     assert any("CREDIT_INCOME_RATIO recomputed" in w for w in r.json()["warnings"])
 
 
-def test_portfolio_missing_files_is_503(client, core, monkeypatch, tmp_path):
-    monkeypatch.setattr(core, "PORTFOLIO", tmp_path)
+def test_portfolio_missing_summary_is_503(client, core, monkeypatch, tmp_path):
+    monkeypatch.setattr(core, "PORTFOLIO_SUMMARY", tmp_path / "absent.json")
     r = client.get("/portfolio")
     assert r.status_code == 503 and "not available" in r.json()["detail"]
 
 
-def test_portfolio_summary_is_aggregate(client, core, monkeypatch, tmp_path):
-    # synthetic rows, not data from the dataset
-    pd.DataFrame({"loan_amount": [100.0, 300.0], "default_prob": [0.02, 0.04],
-                  "risk_adj_return": [10.0, 30.0]}).to_csv(tmp_path / "approved_loans.csv", index=False)
-    pd.DataFrame({"loan_amount": [50.0]}).to_csv(tmp_path / "rejected_loans.csv", index=False)
-    monkeypatch.setattr(core, "PORTFOLIO", tmp_path)
-    b = client.get("/portfolio").json()
-    assert b == {"loans_approved": 2, "loans_rejected": 1, "capital_deployed": 400.0,
-                 "avg_default_prob": 0.03, "total_risk_adj_return": 40.0, "return_on_capital": 0.1}
+def test_portfolio_summary_is_aggregate_only(client):
+    r = client.get("/portfolio")
+    assert r.status_code == 200
+    b = r.json()
+    assert b["published_cap"] == "5%" and b["matches_deployed_model"] is True
+    assert set(b["caps"]) == {"10%", "5%", "2%"}
+    text = r.text.lower()
+    for banned in ("applicant_id", "sk_id_curr", "risk_adj", "raroc", "$"):
+        assert banned not in text
+    # every value is a scalar, a short list (a confidence interval) or a nested dict of those
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            assert len(v) <= 2, "per-loan lists are not allowed"
+    walk(b)
+
+
+def test_portfolio_flags_a_stale_summary(client, core, monkeypatch, tmp_path):
+    import json
+    f = tmp_path / "s.json"
+    f.write_text(json.dumps({"model_sha256": "something-else"}))
+    monkeypatch.setattr(core, "PORTFOLIO_SUMMARY", f)
+    assert client.get("/portfolio").json()["matches_deployed_model"] is False
 
 
 def test_ask_without_llm_uses_fallback(client, applicant):
