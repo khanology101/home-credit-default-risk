@@ -1,34 +1,132 @@
 {
-  "auc_roc": 0.7707,
-  "gini": 0.5414,
-  "ks": 0.4033,
-  "pr_auc": 0.2594,
-  "brier": 0.067,
-  "mean_predicted_pd": 0.0798,
-  "actual_default_rate": 0.0807,
-  "n_features": 82,
-  "n_trees": 427,
+  "model": "C: Scorer inputs + computed ratios, no protected attributes, native missing values",
+  "native_missing": true,
+  "features": [
+    "EXT_SOURCE_1",
+    "EXT_SOURCE_2",
+    "EXT_SOURCE_3",
+    "AMT_INCOME_TOTAL",
+    "AMT_CREDIT",
+    "AMT_ANNUITY",
+    "AMT_GOODS_PRICE",
+    "EMPLOYMENT_YEARS",
+    "NAME_CONTRACT_TYPE",
+    "NAME_INCOME_TYPE",
+    "NAME_EDUCATION_TYPE",
+    "NAME_HOUSING_TYPE",
+    "OCCUPATION_TYPE",
+    "FLAG_OWN_CAR",
+    "FLAG_OWN_REALTY",
+    "CREDIT_INCOME_RATIO",
+    "ANNUITY_INCOME_RATIO",
+    "CREDIT_GOODS_RATIO",
+    "LOAN_TERM_MONTHS"
+  ],
+  "inputs": [
+    "EXT_SOURCE_1",
+    "EXT_SOURCE_2",
+    "EXT_SOURCE_3",
+    "AMT_INCOME_TOTAL",
+    "AMT_CREDIT",
+    "AMT_ANNUITY",
+    "AMT_GOODS_PRICE",
+    "EMPLOYMENT_YEARS",
+    "NAME_CONTRACT_TYPE",
+    "NAME_INCOME_TYPE",
+    "NAME_EDUCATION_TYPE",
+    "NAME_HOUSING_TYPE",
+    "OCCUPATION_TYPE",
+    "FLAG_OWN_CAR",
+    "FLAG_OWN_REALTY"
+  ],
+  "required_inputs": [
+    "EXT_SOURCE_2",
+    "AMT_INCOME_TOTAL",
+    "AMT_CREDIT",
+    "AMT_ANNUITY",
+    "AMT_GOODS_PRICE",
+    "NAME_CONTRACT_TYPE",
+    "NAME_INCOME_TYPE",
+    "NAME_EDUCATION_TYPE",
+    "NAME_HOUSING_TYPE",
+    "FLAG_OWN_CAR",
+    "FLAG_OWN_REALTY"
+  ],
+  "optional_inputs": [
+    "EXT_SOURCE_1",
+    "EXT_SOURCE_3",
+    "EMPLOYMENT_YEARS",
+    "OCCUPATION_TYPE"
+  ],
+  "training_missing_rate": {
+    "EXT_SOURCE_1": 0.56338,
+    "EXT_SOURCE_2": 0.00216,
+    "EXT_SOURCE_3": 0.19839,
+    "AMT_INCOME_TOTAL": 0.0,
+    "AMT_CREDIT": 0.0,
+    "AMT_ANNUITY": 4e-05,
+    "AMT_GOODS_PRICE": 0.0009,
+    "EMPLOYMENT_YEARS": 0.17944,
+    "NAME_CONTRACT_TYPE": 0.0,
+    "NAME_INCOME_TYPE": 0.0,
+    "NAME_EDUCATION_TYPE": 0.0,
+    "NAME_HOUSING_TYPE": 0.0,
+    "OCCUPATION_TYPE": 0.31275,
+    "FLAG_OWN_CAR": 0.0,
+    "FLAG_OWN_REALTY": 0.0
+  },
+  "removed_features": [
+    "CODE_GENDER",
+    "DAYS_BIRTH",
+    "AGE_YEARS",
+    "NAME_FAMILY_STATUS",
+    "CNT_FAM_MEMBERS",
+    "CNT_CHILDREN",
+    "INCOME_PER_PERSON"
+  ],
+  "params": {
+    "max_depth": 3,
+    "min_child_weight": 1,
+    "learning_rate": 0.05,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "n_estimators": 4000,
+    "early_stopping_rounds": 100,
+    "eval_metric": "logloss",
+    "random_state": 42
+  },
+  "n_features": 19,
+  "n_trees": 983,
   "test_size": 61503,
+  "auc_roc": 0.7635,
+  "gini": 0.527,
+  "ks": 0.3949,
+  "pr_auc": 0.2517,
+  "brier": 0.0674,
+  "ece": 0.0023,
+  "mean_predicted_pd": 0.0806,
+  "actual_default_rate": 0.0807,
   "decision_bands": {
     "AUTO-APPROVE": {
-      "share": 0.7505,
-      "mean_predicted_pd": 0.0418,
-      "actual_default_rate": 0.0423
+      "share": 0.7416,
+      "mean_predicted_pd": 0.0432,
+      "actual_default_rate": 0.0424
     },
     "MANUAL REVIEW": {
-      "share": 0.1982,
-      "mean_predicted_pd": 0.1531,
-      "actual_default_rate": 0.1568
+      "share": 0.2102,
+      "mean_predicted_pd": 0.1522,
+      "actual_default_rate": 0.1547
     },
     "SENIOR REVIEW": {
-      "share": 0.0309,
-      "mean_predicted_pd": 0.2923,
-      "actual_default_rate": 0.2888
+      "share": 0.0306,
+      "mean_predicted_pd": 0.2919,
+      "actual_default_rate": 0.2994
     },
     "DECLINED": {
-      "share": 0.0204,
-      "mean_predicted_pd": 0.4431,
-      "actual_default_rate": 0.4402
+      "share": 0.0175,
+      "mean_predicted_pd": 0.433,
+      "actual_default_rate": 0.4328
     }
-  }
+  },
+  "model_sha256": "28491a5ba477f40343d1b77f88a2a8d99a64adb97be77709e0834249f4a2525f"
 }

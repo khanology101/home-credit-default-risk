@@ -3,29 +3,6 @@
     "Cash loans": 0,
     "Revolving loans": 1
   },
-  "CODE_GENDER": {
-    "F": 0,
-    "M": 1,
-    "XNA": 2
-  },
-  "FLAG_OWN_CAR": {
-    "N": 0,
-    "Y": 1
-  },
-  "FLAG_OWN_REALTY": {
-    "N": 0,
-    "Y": 1
-  },
-  "NAME_TYPE_SUITE": {
-    "Children": 0,
-    "Family": 1,
-    "Group of people": 2,
-    "MISSING": 3,
-    "Other_A": 4,
-    "Other_B": 5,
-    "Spouse, partner": 6,
-    "Unaccompanied": 7
-  },
   "NAME_INCOME_TYPE": {
     "Businessman": 0,
     "Commercial associate": 1,
@@ -42,14 +19,6 @@
     "Incomplete higher": 2,
     "Lower secondary": 3,
     "Secondary / secondary special": 4
-  },
-  "NAME_FAMILY_STATUS": {
-    "Civil marriage": 0,
-    "Married": 1,
-    "Separated": 2,
-    "Single / not married": 3,
-    "Unknown": 4,
-    "Widow": 5
   },
   "NAME_HOUSING_TYPE": {
     "Co-op apartment": 0,
@@ -70,83 +39,21 @@
     "IT staff": 7,
     "Laborers": 8,
     "Low-skill Laborers": 9,
-    "MISSING": 10,
-    "Managers": 11,
-    "Medicine staff": 12,
-    "Private service staff": 13,
-    "Realty agents": 14,
-    "Sales staff": 15,
-    "Secretaries": 16,
-    "Security staff": 17,
-    "Waiters/barmen staff": 18
+    "Managers": 10,
+    "Medicine staff": 11,
+    "Private service staff": 12,
+    "Realty agents": 13,
+    "Sales staff": 14,
+    "Secretaries": 15,
+    "Security staff": 16,
+    "Waiters/barmen staff": 17
   },
-  "WEEKDAY_APPR_PROCESS_START": {
-    "FRIDAY": 0,
-    "MONDAY": 1,
-    "SATURDAY": 2,
-    "SUNDAY": 3,
-    "THURSDAY": 4,
-    "TUESDAY": 5,
-    "WEDNESDAY": 6
+  "FLAG_OWN_CAR": {
+    "N": 0,
+    "Y": 1
   },
-  "ORGANIZATION_TYPE": {
-    "Advertising": 0,
-    "Agriculture": 1,
-    "Bank": 2,
-    "Business Entity Type 1": 3,
-    "Business Entity Type 2": 4,
-    "Business Entity Type 3": 5,
-    "Cleaning": 6,
-    "Construction": 7,
-    "Culture": 8,
-    "Electricity": 9,
-    "Emergency": 10,
-    "Government": 11,
-    "Hotel": 12,
-    "Housing": 13,
-    "Industry: type 1": 14,
-    "Industry: type 10": 15,
-    "Industry: type 11": 16,
-    "Industry: type 12": 17,
-    "Industry: type 13": 18,
-    "Industry: type 2": 19,
-    "Industry: type 3": 20,
-    "Industry: type 4": 21,
-    "Industry: type 5": 22,
-    "Industry: type 6": 23,
-    "Industry: type 7": 24,
-    "Industry: type 8": 25,
-    "Industry: type 9": 26,
-    "Insurance": 27,
-    "Kindergarten": 28,
-    "Legal Services": 29,
-    "Medicine": 30,
-    "Military": 31,
-    "Mobile": 32,
-    "Other": 33,
-    "Police": 34,
-    "Postal": 35,
-    "Realtor": 36,
-    "Religion": 37,
-    "Restaurant": 38,
-    "School": 39,
-    "Security": 40,
-    "Security Ministries": 41,
-    "Self-employed": 42,
-    "Services": 43,
-    "Telecom": 44,
-    "Trade: type 1": 45,
-    "Trade: type 2": 46,
-    "Trade: type 3": 47,
-    "Trade: type 4": 48,
-    "Trade: type 5": 49,
-    "Trade: type 6": 50,
-    "Trade: type 7": 51,
-    "Transport: type 1": 52,
-    "Transport: type 2": 53,
-    "Transport: type 3": 54,
-    "Transport: type 4": 55,
-    "University": 56,
-    "XNA": 57
+  "FLAG_OWN_REALTY": {
+    "N": 0,
+    "Y": 1
   }
 }

@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
 PORTFOLIO = ROOT / "data" / "portfolio"
 
-# LLM backend: "llamacpp" runs GGUF models in-process (used on the Hugging Face Space, where no
-# separate model server can run); "ollama" talks to a local Ollama server (local development).
+# LLM backend: "llamacpp" runs GGUF models in-process; "ollama" talks to a local Ollama server
+# (local development); "none" loads no LLM (scripts and tests; the agent uses its fallback text).
 LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama").lower()
 OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 OLLAMA_LLM = os.getenv("OLLAMA_LLM", "llama3.2:1b")
@@ -41,6 +41,20 @@ FEATURE_COLS = list(model.get_booster().feature_names)
 DEFAULTS = json.loads((MODELS / "feature_defaults.json").read_text())
 CATEGORIES = json.loads((MODELS / "categories.json").read_text())
 METRICS = json.loads((MODELS / "metrics.json").read_text())
+# A model trained with missing values left as NaN gets blank inputs as NaN; the original
+# (median-imputed) model gets training medians instead. Set by the artifact, not the caller.
+NATIVE_MISSING = bool(METRICS.get("native_missing", False))
+# Inputs present in over 99.5% of training applications must be given (set by the build script)
+REQUIRED_INPUTS = list(METRICS.get("required_inputs", []))
+OPTIONAL_INPUTS = list(METRICS.get("optional_inputs", []))
+# Human-unit inputs that stand in for day-count features (either form may be sent)
+ALIASES = {"DAYS_EMPLOYED": "EMPLOYMENT_YEARS", "DAYS_BIRTH": "AGE_YEARS",
+           "EMPLOYMENT_YEARS": "DAYS_EMPLOYED", "AGE_YEARS": "DAYS_BIRTH"}
+
+
+def _used(feature: str) -> bool:
+    """True if the model uses this feature directly or through its alias."""
+    return feature in FEATURE_COLS or ALIASES.get(feature) in FEATURE_COLS
 
 
 class InputError(ValueError):
@@ -69,8 +83,11 @@ DERIVED = ["CREDIT_INCOME_RATIO", "ANNUITY_INCOME_RATIO", "CREDIT_GOODS_RATIO",
 
 
 def _coerce(raw: dict) -> dict:
+    """Numeric values only; None or "" means "not provided" and is left out."""
     clean = {}
     for k, v in raw.items():
+        if v is None or (isinstance(v, str) and not v.strip()):
+            continue
         try:
             f = float(v)
         except (ValueError, TypeError):
@@ -84,19 +101,27 @@ def _coerce(raw: dict) -> dict:
 def prepare_features(raw: dict) -> tuple[pd.DataFrame, list[str]]:
     """Turn a partial applicant dict into one full model row.
 
-    Missing features take training-set medians (modes for categoricals), never 0.
+    Features not provided are passed as missing (NaN) to a native-missing model, or take
+    training-set medians (modes for categoricals) for the original model — never 0.
     Returns the row and a list of notes about what was ignored or recomputed.
     """
     clean = _coerce(raw)
     notes = []
 
-    unknown = sorted(k for k in clean if k not in FEATURE_COLS)
+    unknown = sorted(k for k in clean if not _used(k))
     if unknown:
-        notes.append(f"Ignored unknown features: {', '.join(unknown)}")
+        notes.append(f"Ignored features this model doesn't use: {', '.join(unknown)}")
+
+    absent = [f for f in REQUIRED_INPUTS
+              if f not in clean and not (ALIASES.get(f) and ALIASES[f] in clean)]
+    if absent:
+        raise InputError(
+            f"Missing required input(s): {', '.join(absent)}. These are present in over 99.5% of "
+            f"training applications, so they can't be left blank. Optional: {', '.join(OPTIONAL_INPUTS) or 'none'}.")
 
     errors = []
     for feat, (low, high) in FEATURE_BOUNDS.items():
-        if feat in clean and not low <= clean[feat] <= high:
+        if feat in clean and _used(feat) and not low <= clean[feat] <= high:
             errors.append(f"{feat}={clean[feat]:g} outside allowed range [{low}, {high}]")
     for feat, mapping in CATEGORIES.items():
         if feat in clean and clean[feat] not in range(len(mapping)):
@@ -104,11 +129,12 @@ def prepare_features(raw: dict) -> tuple[pd.DataFrame, list[str]]:
     if errors:
         raise InputError("; ".join(errors))
 
-    vals = dict(DEFAULTS)
+    vals = {c: np.nan for c in FEATURE_COLS} if NATIVE_MISSING else dict(DEFAULTS)
     vals.update({k: v for k, v in clean.items() if k in FEATURE_COLS})
 
-    # Fill unknown loan amounts in proportion to the loan, not with unrelated medians
-    if "AMT_CREDIT" in clean:
+    # Median mode only: fill unknown loan amounts in proportion to the loan, not with unrelated
+    # medians. A native-missing model gets them as missing.
+    if not NATIVE_MISSING and "AMT_CREDIT" in clean:
         if "AMT_GOODS_PRICE" not in clean:
             vals["AMT_GOODS_PRICE"] = vals["AMT_CREDIT"] / DEFAULTS["CREDIT_GOODS_RATIO"]
         if "AMT_ANNUITY" not in clean:
@@ -124,15 +150,22 @@ def prepare_features(raw: dict) -> tuple[pd.DataFrame, list[str]]:
     elif "DAYS_EMPLOYED" in clean:
         vals["EMPLOYMENT_YEARS"] = -clean["DAYS_EMPLOYED"] / 365
 
+    def div(a, b):  # NaN when either side is missing
+        return a / b if np.isfinite(a) and np.isfinite(b) and b else np.nan
+
+    g = lambda k: float(vals.get(k, np.nan))  # noqa: E731
+    fam = g("CNT_FAM_MEMBERS")
     derived = {
-        "CREDIT_INCOME_RATIO": vals["AMT_CREDIT"] / vals["AMT_INCOME_TOTAL"],
-        "ANNUITY_INCOME_RATIO": vals["AMT_ANNUITY"] / vals["AMT_INCOME_TOTAL"],
-        "CREDIT_GOODS_RATIO": vals["AMT_CREDIT"] / vals["AMT_GOODS_PRICE"],
-        "LOAN_TERM_MONTHS": vals["AMT_CREDIT"] / vals["AMT_ANNUITY"],
-        "INCOME_PER_PERSON": vals["AMT_INCOME_TOTAL"] / max(vals["CNT_FAM_MEMBERS"], 1),
+        "CREDIT_INCOME_RATIO": div(g("AMT_CREDIT"), g("AMT_INCOME_TOTAL")),
+        "ANNUITY_INCOME_RATIO": div(g("AMT_ANNUITY"), g("AMT_INCOME_TOTAL")),
+        "CREDIT_GOODS_RATIO": div(g("AMT_CREDIT"), g("AMT_GOODS_PRICE")),
+        "LOAN_TERM_MONTHS": div(g("AMT_CREDIT"), g("AMT_ANNUITY")),
+        "INCOME_PER_PERSON": div(g("AMT_INCOME_TOTAL"), max(fam, 1.0) if np.isfinite(fam) else np.nan),
     }
     for k, v in derived.items():
-        if k in clean and abs(clean[k] - v) > 0.01 * max(abs(v), 1e-9):
+        if k not in FEATURE_COLS:
+            continue
+        if k in clean and np.isfinite(v) and abs(clean[k] - v) > 0.01 * max(abs(v), 1e-9):
             notes.append(f"{k} recomputed from the amounts entered: {clean[k]:g} → {v:.4g}")
         vals[k] = v
 
@@ -154,9 +187,17 @@ def score(raw: dict) -> dict:
         "default_probability_pct": f"{prob:.2%}",
         "decision": get_decision(prob),
         "model": "xgboost_champion",
-        "derived": {k: round(float(row[k].iloc[0]), 4) for k in DERIVED},
+        "derived": {k: _json_num(row[k].iloc[0], 4) for k in DERIVED if k in FEATURE_COLS},
         "warnings": notes or None,
     }
+
+
+def _json_num(v, ndigits=None):
+    """JSON has no NaN: missing values become null."""
+    v = float(v)
+    if not np.isfinite(v):
+        return None
+    return round(v, ndigits) if ndigits is not None else v
 
 
 def shap_frame(row: pd.DataFrame) -> pd.DataFrame:
@@ -173,7 +214,9 @@ def explain(raw: dict, top: int = 10) -> dict:
     return {
         "default_probability": round(prob, 4),
         "decision": get_decision(prob),
-        "top_factors": shap_frame(row).head(top).to_dict(orient="records"),
+        "top_factors": [{"feature": r["feature"], "shap_value": float(r["shap_value"]),
+                         "feature_value": _json_num(r["feature_value"])}
+                        for r in shap_frame(row).head(top).to_dict(orient="records")],
         "warnings": notes or None,
     }
 
@@ -333,7 +376,10 @@ def init_agent() -> None:
     print(f"RAG agent ({LLM_BACKEND}): {agent_status}")
 
 
-threading.Thread(target=init_agent, daemon=True).start()
+if LLM_BACKEND == "none":  # scoring only (scripts, tests): no LLM, the agent uses its fallback text
+    agent_status = "disabled (LLM_BACKEND=none)"
+else:
+    threading.Thread(target=init_agent, daemon=True).start()
 
 
 class AgentState(TypedDict):
@@ -430,6 +476,8 @@ def improvement_direction(row: pd.DataFrame, feature: str) -> str | None:
     """Counterfactual probe: does a higher or a lower value of this feature lower the
     model's PD? Returns "higher", "lower", or None if neither small change helps."""
     v = float(row[feature].iloc[0])
+    if not np.isfinite(v) or feature in CATEGORIES:  # missing, or a category code: no "higher"/"lower"
+        return None
     step = 0.05 if feature.startswith("EXT_SOURCE") else max(abs(v) * 0.1, 1e-3)
     probes = {}
     for name, new in (("higher", v + step), ("lower", v - step)):
@@ -449,13 +497,17 @@ def improvement_direction(row: pd.DataFrame, feature: str) -> str | None:
     return best
 
 
+def _fmt(v) -> str:
+    return f"{v:.3f}" if np.isfinite(v) else "missing"
+
+
 def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
     """SHAP text for the loan officer, actionable-factor text, and number-free facts for the LLM."""
     sdf = shap_frame(row)
     lines = ["Top factors driving this decision:"]
     for _, r in sdf.head(5).iterrows():
         direction = "INCREASES" if r["shap_value"] > 0 else "DECREASES"
-        lines.append(f"  - {label(r['feature'])} = {r['feature_value']:.3f} "
+        lines.append(f"  - {label(r['feature'])} = {_fmt(r['feature_value'])} "
                      f"→ {direction} default risk by {abs(r['shap_value']):.3f}")
 
     actionable = []
@@ -471,7 +523,7 @@ def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
     else:
         actionable_context = "\n".join(
             ["Factors the applicant can improve to raise approval odds:"]
-            + [f"  - {a['label']} = {a['value']:.3f} → increases default risk by {a['shap']:.3f} "
+            + [f"  - {a['label']} = {_fmt(a['value'])} → increases default risk by {a['shap']:.3f} "
                f"(a {a['direction']} value would lower risk)" for a in actionable])
 
     narrative_pool = sdf[~sdf["feature"].isin(PROTECTED_FEATURES)].head(6)
@@ -548,7 +600,8 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
         allowed.setdefault(_stem(lbl).lower(), set()).add(direction)
     # Look at what follows each change-verb: it must be a factor the model backs, in the
     # model's direction, or the general outcome ("lower the risk", "improve their odds").
-    for m in re.finditer(rf"\b({_UP}|{_DOWN})\b((?:\W+\w+){{0,5}})", text, re.IGNORECASE):
+    # Lookahead, so the words after one verb are still checked for the next verb
+    for m in re.finditer(rf"\b({_UP}|{_DOWN})\b(?=((?:\W+\w+){{0,5}}))", text, re.IGNORECASE):
         verb, tail = m.group(1), m.group(2)
         factor = _STEM_RE.search(tail)
         if factor is None:

@@ -15,6 +15,8 @@ data/processed/
 # Per-applicant rows from the CPLEX run (derived from Kaggle data): local only
 data/portfolio/
 models/*.pkl
+# Experiment outputs (reproducible with scripts/retrain_experiment.py)
+models/candidates/
 
 # Node / frontend
 frontend/credit-dashboard/node_modules/

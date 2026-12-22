@@ -22,9 +22,33 @@ SAMPLE_QUESTIONS = [
 ]
 
 
-def code_to_label(feature: str) -> str:
-    code = int(D[feature])
-    return next(lbl for lbl, c in CAT[feature].items() if c == code)
+NOT_PROVIDED = "Not provided"
+FIELD_NAMES = {
+    "EXT_SOURCE_1": "Credit bureau score 1", "EXT_SOURCE_2": "Credit bureau score 2",
+    "EXT_SOURCE_3": "Credit bureau score 3", "AMT_INCOME_TOTAL": "Annual income", "AMT_CREDIT": "Loan amount",
+    "AMT_ANNUITY": "Loan annuity", "AMT_GOODS_PRICE": "Goods price", "EMPLOYMENT_YEARS": "Employment (years)",
+    "NAME_CONTRACT_TYPE": "Contract type", "NAME_INCOME_TYPE": "Income type", "NAME_EDUCATION_TYPE": "Education",
+    "NAME_HOUSING_TYPE": "Housing", "OCCUPATION_TYPE": "Occupation", "FLAG_OWN_CAR": "Owns a car",
+    "FLAG_OWN_REALTY": "Owns property",
+}
+
+# Synthetic example for "Load example applicant": made-up values, not a row from the dataset
+EXAMPLE = dict(ext1=None, ext2=0.62, ext3=0.55, income=180000, credit=500000, annuity=25000, goods=450000,
+               age=None, emp=6, fam=None, kids=None, contract="Cash loans", income_type="Working",
+               education="Secondary / secondary special", family=NOT_PROVIDED, housing="House / apartment",
+               occupation="Laborers", own_car="No", own_realty="Yes")
+
+
+def field_label(feature: str, text: str = "") -> str:
+    name = FIELD_NAMES.get(feature, feature) + text
+    if feature in core.REQUIRED_INPUTS:
+        return f"{name} (required)"
+    return f"{name} (optional)" if feature in core.OPTIONAL_INPUTS else name
+
+
+def used(feature: str) -> bool:
+    """Only show inputs the loaded model actually uses."""
+    return feature in core.FEATURE_COLS
 
 
 def badge(decision: str, pd_pct: str) -> str:
@@ -39,22 +63,37 @@ def badge(decision: str, pd_pct: str) -> str:
 def collect(ext1, ext2, ext3, income, credit, annuity, goods, age, emp_years,
             fam, children, contract, income_type, education, family, housing,
             occupation, own_car, own_realty) -> dict:
-    car = CAT["FLAG_OWN_CAR"]["Y" if own_car == "Yes" else "N"]
-    return {
+    """Form values -> feature dict. Blank fields and "Not provided" are left out, so the model
+    receives them as missing; fields the loaded model doesn't use are dropped."""
+    def yes_no(feature, v):
+        return None if v in (None, NOT_PROVIDED) else CAT[feature]["Y" if v == "Yes" else "N"]
+
+    def cat(feature, v):
+        return None if v in (None, NOT_PROVIDED) else CAT[feature][v]
+
+    car = yes_no("FLAG_OWN_CAR", own_car)
+    values = {
         "EXT_SOURCE_1": ext1, "EXT_SOURCE_2": ext2, "EXT_SOURCE_3": ext3,
         "AMT_INCOME_TOTAL": income, "AMT_CREDIT": credit,
         "AMT_ANNUITY": annuity, "AMT_GOODS_PRICE": goods,
         "AGE_YEARS": age, "EMPLOYMENT_YEARS": emp_years,
         "CNT_FAM_MEMBERS": fam, "CNT_CHILDREN": children,
-        "NAME_CONTRACT_TYPE": CAT["NAME_CONTRACT_TYPE"][contract],
-        "NAME_INCOME_TYPE": CAT["NAME_INCOME_TYPE"][income_type],
-        "NAME_EDUCATION_TYPE": CAT["NAME_EDUCATION_TYPE"][education],
-        "NAME_FAMILY_STATUS": CAT["NAME_FAMILY_STATUS"][family],
-        "NAME_HOUSING_TYPE": CAT["NAME_HOUSING_TYPE"][housing],
-        "OCCUPATION_TYPE": CAT["OCCUPATION_TYPE"][occupation],
+        "NAME_CONTRACT_TYPE": cat("NAME_CONTRACT_TYPE", contract),
+        "NAME_INCOME_TYPE": cat("NAME_INCOME_TYPE", income_type),
+        "NAME_EDUCATION_TYPE": cat("NAME_EDUCATION_TYPE", education),
+        "NAME_FAMILY_STATUS": cat("NAME_FAMILY_STATUS", family),
+        "NAME_HOUSING_TYPE": cat("NAME_HOUSING_TYPE", housing),
+        "OCCUPATION_TYPE": cat("OCCUPATION_TYPE", occupation),
         "FLAG_OWN_CAR": car, "HAS_CAR": car,
-        "FLAG_OWN_REALTY": CAT["FLAG_OWN_REALTY"]["Y" if own_realty == "Yes" else "N"],
+        "FLAG_OWN_REALTY": yes_no("FLAG_OWN_REALTY", own_realty),
     }
+    missing = [FIELD_NAMES.get(f, f) for f in core.REQUIRED_INPUTS if values.get(f) is None]
+    if missing:
+        raise gr.Error(f"Required: {', '.join(missing)}.")
+    # AGE_YEARS / EMPLOYMENT_YEARS also drive DAYS_BIRTH / DAYS_EMPLOYED, so keep them if either is used
+    keep = lambda f: used(f) or (f == "AGE_YEARS" and used("DAYS_BIRTH")) or \
+        (f == "EMPLOYMENT_YEARS" and used("DAYS_EMPLOYED"))  # noqa: E731
+    return {f: v for f, v in values.items() if v is not None and keep(f)}
 
 
 def shap_chart(factors: list[dict]) -> go.Figure:
@@ -64,8 +103,8 @@ def shap_chart(factors: list[dict]) -> go.Figure:
         y=[core.label(f["feature"]) for f in factors],
         orientation="h",
         marker_color=["#dc2626" if f["shap_value"] > 0 else "#16a34a" for f in factors],
-        customdata=[f["feature_value"] for f in factors],
-        hovertemplate="%{y}<br>value: %{customdata:.4g}<br>SHAP: %{x:+.3f}<extra></extra>",
+        customdata=["missing" if f["feature_value"] is None else f"{f['feature_value']:.4g}" for f in factors],
+        hovertemplate="%{y}<br>value: %{customdata}<br>SHAP: %{x:+.3f}<extra></extra>",
     ))
     fig.update_layout(
         height=360, margin=dict(l=10, r=10, t=30, b=10),
@@ -83,14 +122,13 @@ def run_score(*inputs):
     except core.InputError as err:
         raise gr.Error(str(err))
     d = s["derived"]
-    details = (
-        f"| Ratio (computed from your inputs) | Value |\n|---|---|\n"
-        f"| Credit-to-income | {d['CREDIT_INCOME_RATIO']:.2f} |\n"
-        f"| Annuity-to-income | {d['ANNUITY_INCOME_RATIO']:.3f} |\n"
-        f"| Credit-to-goods | {d['CREDIT_GOODS_RATIO']:.3f} |\n"
-        f"| Loan term (credit ÷ annuity) | {d['LOAN_TERM_MONTHS']:.1f} |\n"
-        f"| Income per family member | {d['INCOME_PER_PERSON']:,.0f} |"
-    )
+    names = {"CREDIT_INCOME_RATIO": ("Credit-to-income", "{:.2f}"),
+             "ANNUITY_INCOME_RATIO": ("Annuity-to-income", "{:.3f}"),
+             "CREDIT_GOODS_RATIO": ("Credit-to-goods", "{:.3f}"),
+             "LOAN_TERM_MONTHS": ("Loan term (credit ÷ annuity)", "{:.1f}"),
+             "INCOME_PER_PERSON": ("Income per family member", "{:,.0f}")}
+    details = "| Ratio (computed from your inputs) | Value |\n|---|---|\n" + "\n".join(
+        f"| {names[k][0]} | {'missing' if v is None else names[k][1].format(v)} |" for k, v in d.items())
     if s["warnings"]:
         details += "\n\n**Notes:** " + "; ".join(s["warnings"])
     return badge(s["decision"], s["default_probability_pct"]), details, shap_chart(e["top_factors"])
@@ -178,36 +216,54 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
         gr.Button("Refresh", size="sm").click(dashboard_md, outputs=dash)
 
     with gr.Tab("Scorer"):
-        gr.Markdown("Fields not shown here use typical values from the training data. "
-                    "Ratios are computed from the amounts you enter.")
+        gr.Markdown("Fields marked *required* must be filled in: they are present in over 99.5% of "
+                    "training applications. "
+                    + ("Optional fields left blank are passed to the model as missing values. "
+                       if core.NATIVE_MISSING else
+                       "Blank fields, and fields not shown, use typical values from the training data. ")
+                    + "Ratios are computed from the amounts you enter.")
         with gr.Row():
             with gr.Column():
                 with gr.Group():
-                    ext1 = gr.Slider(0, 1, round(D["EXT_SOURCE_1"], 2), step=0.01, label="Credit bureau score 1")
-                    ext2 = gr.Slider(0, 1, round(D["EXT_SOURCE_2"], 2), step=0.01, label="Credit bureau score 2")
-                    ext3 = gr.Slider(0, 1, round(D["EXT_SOURCE_3"], 2), step=0.01, label="Credit bureau score 3")
+                    ext1 = gr.Number(None, label=field_label("EXT_SOURCE_1", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                    ext2 = gr.Number(None, label=field_label("EXT_SOURCE_2", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                    ext3 = gr.Number(None, label=field_label("EXT_SOURCE_3", ", 0-1"), minimum=0, maximum=1, step=0.01)
                 with gr.Row():
-                    income = gr.Number(D["AMT_INCOME_TOTAL"], label="Annual income", minimum=1)
-                    credit = gr.Number(D["AMT_CREDIT"], label="Loan amount", minimum=1)
+                    income = gr.Number(None, label=field_label("AMT_INCOME_TOTAL"), minimum=1)
+                    credit = gr.Number(None, label=field_label("AMT_CREDIT"), minimum=1)
                 with gr.Row():
-                    annuity = gr.Number(D["AMT_ANNUITY"], label="Loan annuity", minimum=1)
-                    goods = gr.Number(D["AMT_GOODS_PRICE"], label="Goods price", minimum=1)
+                    annuity = gr.Number(None, label=field_label("AMT_ANNUITY"), minimum=1)
+                    goods = gr.Number(None, label=field_label("AMT_GOODS_PRICE"), minimum=1)
                 with gr.Row():
-                    age = gr.Number(D["AGE_YEARS"], label="Age (years)", minimum=18, maximum=100)
-                    emp = gr.Number(round(D["EMPLOYMENT_YEARS"], 1), label="Employment (years)", minimum=0, maximum=60)
+                    age = gr.Number(None, label="Age (years)", minimum=18, maximum=100,
+                                    visible=used("AGE_YEARS") or used("DAYS_BIRTH"))
+                    emp = gr.Number(None, label=field_label("EMPLOYMENT_YEARS"), minimum=0, maximum=60,
+                                    info="Leave blank if not currently employed (pensioner or unemployed); "
+                                         "that is what a blank meant in the training data.")
                 with gr.Row():
-                    fam = gr.Number(D["CNT_FAM_MEMBERS"], label="Family members", minimum=1, maximum=20, precision=0)
-                    kids = gr.Number(D["CNT_CHILDREN"], label="Children", minimum=0, maximum=19, precision=0)
+                    fam = gr.Number(None, label="Family members", minimum=1, maximum=20, precision=0,
+                                    visible=used("CNT_FAM_MEMBERS"))
+                    kids = gr.Number(None, label="Children", minimum=0, maximum=19, precision=0,
+                                     visible=used("CNT_CHILDREN"))
                 with gr.Accordion("Applicant profile", open=False):
-                    contract = gr.Dropdown(list(CAT["NAME_CONTRACT_TYPE"]), value=code_to_label("NAME_CONTRACT_TYPE"), label="Contract type")
-                    income_type = gr.Dropdown(list(CAT["NAME_INCOME_TYPE"]), value=code_to_label("NAME_INCOME_TYPE"), label="Income type")
-                    education = gr.Dropdown(list(CAT["NAME_EDUCATION_TYPE"]), value=code_to_label("NAME_EDUCATION_TYPE"), label="Education")
-                    family = gr.Dropdown(list(CAT["NAME_FAMILY_STATUS"]), value=code_to_label("NAME_FAMILY_STATUS"), label="Family status")
-                    housing = gr.Dropdown(list(CAT["NAME_HOUSING_TYPE"]), value=code_to_label("NAME_HOUSING_TYPE"), label="Housing")
-                    occupation = gr.Dropdown(list(CAT["OCCUPATION_TYPE"]), value=code_to_label("OCCUPATION_TYPE"), label="Occupation")
-                    own_car = gr.Radio(["Yes", "No"], value="No", label="Owns a car")
-                    own_realty = gr.Radio(["Yes", "No"], value="Yes" if D["FLAG_OWN_REALTY"] else "No", label="Owns property")
-                score_btn = gr.Button("Score applicant", variant="primary")
+                    def choice(feature, label):
+                        return gr.Dropdown([NOT_PROVIDED] + [c for c in CAT.get(feature, {}) if c != "MISSING"],
+                                           value=NOT_PROVIDED, label=field_label(feature) if used(feature) else label,
+                                           visible=used(feature))
+                    contract = choice("NAME_CONTRACT_TYPE", "Contract type")
+                    income_type = choice("NAME_INCOME_TYPE", "Income type")
+                    education = choice("NAME_EDUCATION_TYPE", "Education")
+                    family = choice("NAME_FAMILY_STATUS", "Family status")
+                    housing = choice("NAME_HOUSING_TYPE", "Housing")
+                    occupation = choice("OCCUPATION_TYPE", "Occupation")
+                    own_car = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
+                                       label=field_label("FLAG_OWN_CAR"), visible=used("FLAG_OWN_CAR"))
+                    own_realty = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
+                                          label=field_label("FLAG_OWN_REALTY"), visible=used("FLAG_OWN_REALTY"))
+                with gr.Row():
+                    example_btn = gr.Button("Load example applicant", size="sm")
+                    score_btn = gr.Button("Score applicant", variant="primary")
+                gr.Markdown("<sub>The example is synthetic: made-up values, not a real applicant.</sub>")
             with gr.Column():
                 decision_html = gr.HTML()
                 details_md = gr.Markdown()
@@ -216,6 +272,11 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
     inputs = [ext1, ext2, ext3, income, credit, annuity, goods, age, emp, fam, kids,
               contract, income_type, education, family, housing, occupation, own_car, own_realty]
     score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_visibility="private")
+    example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
+                                                    "age", "emp", "fam", "kids", "contract", "income_type",
+                                                    "education", "family", "housing", "occupation", "own_car",
+                                                    "own_realty")],
+                      outputs=inputs, api_visibility="private")
 
     with gr.Tab("AI Agent"):
         gr.Markdown("The agent uses the applicant entered on the **Scorer** tab. It retrieves "
