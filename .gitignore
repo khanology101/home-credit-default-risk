@@ -12,6 +12,8 @@ __pycache__/
 # Data & trained models — large, regenerable via the notebooks (see README)
 data/raw/
 data/processed/
+# Per-applicant rows from the CPLEX run (derived from Kaggle data): local only
+data/portfolio/
 models/*.pkl
 
 # Node / frontend

@@ -6,14 +6,16 @@ export default function Dashboard() {
   const [portfolio, setPortfolio] = useState(null);
   const [health,    setHealth]    = useState(null);
   const [loading,   setLoading]   = useState(true);
+  const [portfolioError, setPortfolioError] = useState(null);
 
   useEffect(() => {
-    Promise.all([getPortfolio(), healthCheck()])
+    // Independent requests: a missing portfolio must not mark the API as offline
+    Promise.allSettled([getPortfolio(), healthCheck()])
       .then(([p, h]) => {
-        setPortfolio(p.data);
-        setHealth(h.data);
+        if (p.status === 'fulfilled') setPortfolio(p.value.data);
+        else setPortfolioError(p.reason?.response?.data?.detail || 'Portfolio results are unavailable.');
+        if (h.status === 'fulfilled') setHealth(h.value.data);
       })
-      .catch(console.error)
       .finally(() => setLoading(false));
   }, []);
 
@@ -35,6 +37,11 @@ export default function Dashboard() {
         </p>
       </div>
 
+      {portfolioError ? (
+        <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 text-sm text-yellow-800">
+          {portfolioError}
+        </div>
+      ) : (<>
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard
           title="Loans Approved"
@@ -80,6 +87,7 @@ export default function Dashboard() {
           ))}
         </div>
       </div>
+      </>)}
     </div>
   );
 }

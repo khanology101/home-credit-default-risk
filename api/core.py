@@ -1,0 +1,710 @@
+"""Core logic shared by the REST API (api/main.py) and the Gradio UI (api/ui.py):
+model loading, input preparation, scoring, SHAP explanation and the LangGraph RAG agent."""
+import json
+import os
+import re
+import threading
+from pathlib import Path
+from typing import TypedDict
+
+import numpy as np
+import pandas as pd
+import shap
+import xgboost as xgb
+from langchain_core.documents import Document
+from langgraph.graph import END, StateGraph
+
+ROOT = Path(__file__).resolve().parent.parent
+MODELS = ROOT / "models"
+PORTFOLIO = ROOT / "data" / "portfolio"
+
+# LLM backend: "llamacpp" runs GGUF models in-process (used on the Hugging Face Space, where no
+# separate model server can run); "ollama" talks to a local Ollama server (local development).
+LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama").lower()
+OLLAMA_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_LLM = os.getenv("OLLAMA_LLM", "llama3.2:1b")
+OLLAMA_EMBED = os.getenv("OLLAMA_EMBED", "nomic-embed-text")
+# "<hub repo>/<file>" of GGUF models downloaded from the Hugging Face Hub
+GGUF_LLM = os.getenv("GGUF_LLM", "bartowski/Llama-3.2-3B-Instruct-GGUF/Llama-3.2-3B-Instruct-Q4_K_M.gguf")
+GGUF_EMBED = os.getenv("GGUF_EMBED", "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q8_0.gguf")
+LLM_NAME = GGUF_LLM.rsplit("/", 1)[-1] if LLM_BACKEND == "llamacpp" else f"{OLLAMA_LLM} via Ollama"
+LLM_MAX_TOKENS = 80  # the LLM writes 1-2 narrative sentences; facts are built deterministically
+LLM_CTX = 2048       # prompt is short; a smaller context window is faster on CPU
+
+# ------------------------------------------------------------------ model & artifacts
+# Built by scripts/build_artifacts.py — no training at startup.
+model = xgb.XGBClassifier()
+model.load_model(MODELS / "xgboost_champion.json")
+explainer = shap.TreeExplainer(model)
+FEATURE_COLS = list(model.get_booster().feature_names)
+
+DEFAULTS = json.loads((MODELS / "feature_defaults.json").read_text())
+CATEGORIES = json.loads((MODELS / "categories.json").read_text())
+METRICS = json.loads((MODELS / "metrics.json").read_text())
+
+
+class InputError(ValueError):
+    """Invalid applicant input; the API turns it into HTTP 422."""
+
+
+# Hard limits: values outside these are rejected, not scored.
+FEATURE_BOUNDS = {
+    "EXT_SOURCE_1": (0.0, 1.0),
+    "EXT_SOURCE_2": (0.0, 1.0),
+    "EXT_SOURCE_3": (0.0, 1.0),
+    "AMT_INCOME_TOTAL": (1, 100_000_000),
+    "AMT_CREDIT": (1, 10_000_000),
+    "AMT_ANNUITY": (1, 1_000_000),
+    "AMT_GOODS_PRICE": (1, 10_000_000),
+    "AGE_YEARS": (18, 100),
+    "EMPLOYMENT_YEARS": (0, 60),
+    "CNT_FAM_MEMBERS": (1, 20),
+    "CNT_CHILDREN": (0, 19),
+}
+
+# Engineered features (notebook 02). Always recomputed from the base fields, so they
+# can never contradict what the user entered.
+DERIVED = ["CREDIT_INCOME_RATIO", "ANNUITY_INCOME_RATIO", "CREDIT_GOODS_RATIO",
+           "LOAN_TERM_MONTHS", "INCOME_PER_PERSON"]
+
+
+def _coerce(raw: dict) -> dict:
+    clean = {}
+    for k, v in raw.items():
+        try:
+            f = float(v)
+        except (ValueError, TypeError):
+            raise InputError(f"Feature '{k}' must be numeric, got: {v!r}")
+        if not np.isfinite(f):
+            raise InputError(f"Feature '{k}' must be a finite number, got: {v!r}")
+        clean[k] = f
+    return clean
+
+
+def prepare_features(raw: dict) -> tuple[pd.DataFrame, list[str]]:
+    """Turn a partial applicant dict into one full model row.
+
+    Missing features take training-set medians (modes for categoricals), never 0.
+    Returns the row and a list of notes about what was ignored or recomputed.
+    """
+    clean = _coerce(raw)
+    notes = []
+
+    unknown = sorted(k for k in clean if k not in FEATURE_COLS)
+    if unknown:
+        notes.append(f"Ignored unknown features: {', '.join(unknown)}")
+
+    errors = []
+    for feat, (low, high) in FEATURE_BOUNDS.items():
+        if feat in clean and not low <= clean[feat] <= high:
+            errors.append(f"{feat}={clean[feat]:g} outside allowed range [{low}, {high}]")
+    for feat, mapping in CATEGORIES.items():
+        if feat in clean and clean[feat] not in range(len(mapping)):
+            errors.append(f"{feat}={clean[feat]:g} is not a valid category code (0-{len(mapping) - 1})")
+    if errors:
+        raise InputError("; ".join(errors))
+
+    vals = dict(DEFAULTS)
+    vals.update({k: v for k, v in clean.items() if k in FEATURE_COLS})
+
+    # Fill unknown loan amounts in proportion to the loan, not with unrelated medians
+    if "AMT_CREDIT" in clean:
+        if "AMT_GOODS_PRICE" not in clean:
+            vals["AMT_GOODS_PRICE"] = vals["AMT_CREDIT"] / DEFAULTS["CREDIT_GOODS_RATIO"]
+        if "AMT_ANNUITY" not in clean:
+            vals["AMT_ANNUITY"] = vals["AMT_CREDIT"] / DEFAULTS["LOAN_TERM_MONTHS"]
+
+    # Human-unit fields drive the day-count fields (and vice versa)
+    if "AGE_YEARS" in clean:
+        vals["DAYS_BIRTH"] = -clean["AGE_YEARS"] * 365
+    elif "DAYS_BIRTH" in clean:
+        vals["AGE_YEARS"] = float(int(-clean["DAYS_BIRTH"] / 365))
+    if "EMPLOYMENT_YEARS" in clean:
+        vals["DAYS_EMPLOYED"] = -clean["EMPLOYMENT_YEARS"] * 365
+    elif "DAYS_EMPLOYED" in clean:
+        vals["EMPLOYMENT_YEARS"] = -clean["DAYS_EMPLOYED"] / 365
+
+    derived = {
+        "CREDIT_INCOME_RATIO": vals["AMT_CREDIT"] / vals["AMT_INCOME_TOTAL"],
+        "ANNUITY_INCOME_RATIO": vals["AMT_ANNUITY"] / vals["AMT_INCOME_TOTAL"],
+        "CREDIT_GOODS_RATIO": vals["AMT_CREDIT"] / vals["AMT_GOODS_PRICE"],
+        "LOAN_TERM_MONTHS": vals["AMT_CREDIT"] / vals["AMT_ANNUITY"],
+        "INCOME_PER_PERSON": vals["AMT_INCOME_TOTAL"] / max(vals["CNT_FAM_MEMBERS"], 1),
+    }
+    for k, v in derived.items():
+        if k in clean and abs(clean[k] - v) > 0.01 * max(abs(v), 1e-9):
+            notes.append(f"{k} recomputed from the amounts entered: {clean[k]:g} → {v:.4g}")
+        vals[k] = v
+
+    return pd.DataFrame([vals], columns=FEATURE_COLS), notes
+
+
+def get_decision(prob: float) -> str:
+    if prob < 0.10: return "AUTO-APPROVE"
+    if prob < 0.25: return "MANUAL REVIEW"
+    if prob < 0.35: return "SENIOR REVIEW"
+    return "DECLINED"
+
+
+def score(raw: dict) -> dict:
+    row, notes = prepare_features(raw)
+    prob = float(model.predict_proba(row)[0, 1])
+    return {
+        "default_probability": round(prob, 4),
+        "default_probability_pct": f"{prob:.2%}",
+        "decision": get_decision(prob),
+        "model": "xgboost_champion",
+        "derived": {k: round(float(row[k].iloc[0]), 4) for k in DERIVED},
+        "warnings": notes or None,
+    }
+
+
+def shap_frame(row: pd.DataFrame) -> pd.DataFrame:
+    """Per-feature SHAP values (log-odds contributions), largest magnitude first."""
+    vals = explainer.shap_values(row)[0]
+    df = pd.DataFrame({"feature": FEATURE_COLS, "shap_value": vals,
+                       "feature_value": row.values[0]})
+    return df.reindex(df["shap_value"].abs().sort_values(ascending=False).index)
+
+
+def explain(raw: dict, top: int = 10) -> dict:
+    row, notes = prepare_features(raw)
+    prob = float(model.predict_proba(row)[0, 1])
+    return {
+        "default_probability": round(prob, 4),
+        "decision": get_decision(prob),
+        "top_factors": shap_frame(row).head(top).to_dict(orient="records"),
+        "warnings": notes or None,
+    }
+
+
+class PortfolioUnavailable(RuntimeError):
+    """The portfolio optimization output isn't present (it's local-only, not committed)."""
+
+
+def portfolio_summary() -> dict:
+    files = [PORTFOLIO / "approved_loans.csv", PORTFOLIO / "rejected_loans.csv"]
+    missing = [f.name for f in files if not f.exists()]
+    if missing:
+        raise PortfolioUnavailable(
+            f"Portfolio results are not available on this deployment (missing {', '.join(missing)}). "
+            "Run scripts/build_artifacts.py locally to generate them.")
+    approved, rejected = (pd.read_csv(f) for f in files)
+    return {
+        "loans_approved": len(approved),
+        "loans_rejected": len(rejected),
+        "capital_deployed": round(float(approved["loan_amount"].sum()), 2),
+        "avg_default_prob": round(float(approved["default_prob"].mean()), 4),
+        "total_risk_adj_return": round(float(approved["risk_adj_return"].sum()), 2),
+        "return_on_capital": round(float(approved["risk_adj_return"].sum()
+                                         / approved["loan_amount"].sum()), 4),
+    }
+
+
+# ------------------------------------------------------------------ RAG agent
+POLICY_DOCS = [
+    Document(page_content="""
+    CREDIT POLICY — SECTION 1: ELIGIBILITY CRITERIA
+    Applicants must meet ALL of the following criteria:
+    - Minimum age: 21 years. Maximum age at loan maturity: 65 years.
+    - Minimum employment duration: 12 months with current employer.
+    - Minimum monthly income: $1,500.
+    - Maximum debt-to-income ratio: 50%.
+    - No active defaults or bankruptcies in the last 5 years.
+    """, metadata={"section": "eligibility"}),
+    Document(page_content="""
+    CREDIT POLICY — SECTION 2: RISK SCORING
+    - Low risk   : PD < 10%  → Auto-approve if capital available
+    - Medium risk: PD 10-25% → Manual review required
+    - High risk  : PD 25-35% → Senior underwriter approval needed
+    - Declined   : PD > 35%  → Automatic rejection
+    External credit bureau scores (EXT_SOURCE_1/2/3) are primary inputs.
+    """, metadata={"section": "risk_scoring"}),
+    Document(page_content="""
+    CREDIT POLICY — SECTION 3: LOAN PARAMETERS
+    - Minimum loan amount : $10,000
+    - Maximum loan amount : $500,000
+    - Maximum loan term   : 30 years (360 months)
+    - Maximum LTV ratio   : 90%
+    - Maximum annuity-to-income ratio: 40%
+    """, metadata={"section": "loan_parameters"}),
+    Document(page_content="""
+    CREDIT POLICY — SECTION 4: COUNTERFACTUAL GUIDANCE
+    When declined, underwriters must assess:
+    - Minimum income increase required to meet DTI threshold
+    - Maximum loan amount the applicant qualifies for
+    - Minimum external credit score improvement needed
+    - Whether a shorter loan term brings annuity ratio into compliance
+    """, metadata={"section": "counterfactual"}),
+]
+
+# The LLM and vector store load in a background thread so the app serves scoring
+# immediately; /ask falls back to deterministic text until (or unless) the LLM is ready.
+llm = None
+retriever = None
+agent_status = "starting"
+_llm_lock = threading.Lock()  # CPU-only host: run one generation at a time
+
+
+def _cpu_limit() -> int:
+    """CPUs actually available to this container (cgroup quota), not the host's core count.
+    Oversubscribing llama.cpp threads on a 2-vCPU Space makes generation much slower."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/cpu.max").read_text().split()
+        if quota != "max":
+            return max(1, int(int(quota) / int(period)))
+    except (OSError, ValueError):
+        pass
+    return max(1, len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1)
+
+
+def _gguf(spec: str) -> str:
+    from huggingface_hub import hf_hub_download
+    repo, filename = spec.rsplit("/", 1)
+    return hf_hub_download(repo, filename)
+
+
+class LlamaCppLLM:
+    """Minimal in-process chat LLM with the same .invoke(prompt) -> str shape as OllamaLLM."""
+
+    def __init__(self, spec: str):
+        from llama_cpp import Llama
+        threads = int(os.getenv("LLM_THREADS", _cpu_limit()))
+        self.model = Llama(model_path=_gguf(spec), n_ctx=LLM_CTX, n_threads=threads, verbose=False)
+
+    def invoke(self, prompt: str, temperature: float = 0.0) -> str:
+        out = self.model.create_chat_completion(
+            messages=[{"role": "user", "content": prompt}], temperature=temperature,
+            max_tokens=LLM_MAX_TOKENS, seed=42)
+        return out["choices"][0]["message"]["content"] or ""
+
+
+def _llamacpp_embeddings(spec: str):
+    from langchain_core.embeddings import Embeddings
+    from llama_cpp import Llama
+
+    class LlamaCppEmbeddings(Embeddings):
+        """nomic-embed-text in-process; nomic expects task prefixes on queries and documents."""
+
+        def __init__(self):
+            self.model = Llama(model_path=_gguf(spec), embedding=True, n_ctx=LLM_CTX,
+                               n_threads=_cpu_limit(), verbose=False)
+            self.lock = threading.Lock()
+
+        def _embed(self, text: str) -> list[float]:
+            with self.lock:
+                v = self.model.embed(text)
+            return np.mean(v, axis=0).tolist() if v and isinstance(v[0], list) else list(v)
+
+        def embed_documents(self, texts):
+            return [self._embed("search_document: " + t) for t in texts]
+
+        def embed_query(self, text):
+            return self._embed("search_query: " + text)
+
+    return LlamaCppEmbeddings()
+
+
+def init_agent() -> None:
+    global llm, retriever, agent_status
+    try:
+        from langchain_community.vectorstores import FAISS
+        from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+        if LLM_BACKEND == "llamacpp":
+            agent_status = "starting (downloading models)"
+            embeddings = _llamacpp_embeddings(GGUF_EMBED)
+            candidate = LlamaCppLLM(GGUF_LLM)
+        else:
+            from langchain_ollama import OllamaEmbeddings, OllamaLLM
+            embeddings = OllamaEmbeddings(model=OLLAMA_EMBED, base_url=OLLAMA_URL)
+            candidate = OllamaLLM(model=OLLAMA_LLM, base_url=OLLAMA_URL, temperature=0,
+                                  num_predict=LLM_MAX_TOKENS, num_ctx=LLM_CTX,
+                                  keep_alive="30m")  # keep the model in memory between requests
+
+        chunks = RecursiveCharacterTextSplitter(chunk_size=300, chunk_overlap=50) \
+            .split_documents(POLICY_DOCS)
+        retriever = FAISS.from_documents(chunks, embeddings).as_retriever(search_kwargs={"k": 3})
+        candidate.invoke("Reply with OK.")  # warm-up: load the model now, not on the first request
+        llm = candidate
+        agent_status = "ready"
+    except Exception as e:  # LLM unavailable: the agent still answers, without LLM narrative
+        agent_status = f"unavailable ({type(e).__name__}: {e})"
+    print(f"RAG agent ({LLM_BACKEND}): {agent_status}")
+
+
+threading.Thread(target=init_agent, daemon=True).start()
+
+
+class AgentState(TypedDict):
+    question: str
+    raw_features: dict
+    applicant_data: dict
+    policy_context: str
+    shap_context: str
+    actionable_context: str
+    facts: dict
+    narrative: str
+    violation: str | None
+    attempts: int
+    llm_used: bool
+    answer: str
+
+
+SHAP_LABELS = {
+    "EXT_SOURCE_1": "Credit Bureau Score 1",
+    "EXT_SOURCE_2": "Credit Bureau Score 2",
+    "EXT_SOURCE_3": "Credit Bureau Score 3",
+    "AMT_INCOME_TOTAL": "Annual Income",
+    "AMT_CREDIT": "Loan Amount",
+    "AMT_ANNUITY": "Loan Annuity",
+    "AMT_GOODS_PRICE": "Goods Price",
+    "CREDIT_INCOME_RATIO": "Credit-to-Income Ratio",
+    "ANNUITY_INCOME_RATIO": "Annuity-to-Income Ratio",
+    "CREDIT_GOODS_RATIO": "Credit-to-Goods Ratio",
+    "LOAN_TERM_MONTHS": "Loan Term (Months)",
+    "EMPLOYMENT_YEARS": "Employment Duration (Years)",
+    "AGE_YEARS": "Age (Years)",
+    "INCOME_PER_PERSON": "Income Per Family Member",
+    "FLAG_OWN_CAR": "Owns a Car",
+    "FLAG_OWN_REALTY": "Owns Property",
+    "DAYS_BIRTH": "Days Since Birth",
+    "DAYS_EMPLOYED": "Days Employed",
+    "DAYS_REGISTRATION": "Days Since Registration Change",
+    "DAYS_ID_PUBLISH": "Days Since ID Issued",
+    "DAYS_LAST_PHONE_CHANGE": "Days Since Phone Change",
+    "CODE_GENDER": "Gender",
+    "NAME_INCOME_TYPE": "Income Type",
+    "NAME_EDUCATION_TYPE": "Education Level",
+    "NAME_FAMILY_STATUS": "Family Status",
+    "NAME_HOUSING_TYPE": "Housing Type",
+    "ORGANIZATION_TYPE": "Employer Type",
+    "CNT_CHILDREN": "Number of Children",
+    "CNT_FAM_MEMBERS": "Family Members",
+    "DOCUMENT_COUNT": "Documents Submitted",
+    "REGION_RATING_CLIENT": "Region Rating",
+    "REGION_POPULATION_RELATIVE": "Region Population Density",
+    "AMT_REQ_CREDIT_BUREAU_QRT": "Credit Inquiries (Last Quarter)",
+    "AMT_REQ_CREDIT_BUREAU_YEAR": "Credit Inquiries (Last Year)",
+    "DAYS_EMPLOYED_ANOMALY": "Unemployed / Pensioner Flag",
+    "OCCUPATION_TYPE": "Occupation Type",
+    "NAME_CONTRACT_TYPE": "Contract Type",
+    "HAS_CAR": "Owns a Car",
+    "REGION_RATING_CLIENT_W_CITY": "Region Rating (with City)",
+}
+
+# Features an applicant can actually change. Deliberately excludes immutable/demographic
+# and location factors so improvement advice never leans on things outside their control.
+ACTIONABLE_FEATURES = {
+    "EXT_SOURCE_1", "EXT_SOURCE_2", "EXT_SOURCE_3",
+    "AMT_INCOME_TOTAL", "AMT_CREDIT", "AMT_ANNUITY", "AMT_GOODS_PRICE",
+    "CREDIT_INCOME_RATIO", "ANNUITY_INCOME_RATIO", "CREDIT_GOODS_RATIO",
+    "LOAN_TERM_MONTHS", "INCOME_PER_PERSON", "DOCUMENT_COUNT",
+    "AMT_REQ_CREDIT_BUREAU_QRT", "NAME_CONTRACT_TYPE",
+}
+
+RISK_BAND = {
+    "AUTO-APPROVE": "LOW risk — comfortably under the 10% approval threshold",
+    "MANUAL REVIEW": "MODERATE risk (10-25% PD) — above auto-approve threshold, needs human review",
+    "SENIOR REVIEW": "ELEVATED risk (25-35% PD) — needs senior underwriter sign-off",
+    "DECLINED": "HIGH risk (above 35% PD) — exceeds the approval threshold",
+}
+
+
+# Protected / demographic attributes: shown in the SHAP transparency view, but never
+# handed to the LLM as narrative material and never allowed in its output.
+PROTECTED_FEATURES = {"CODE_GENDER", "AGE_YEARS", "DAYS_BIRTH", "NAME_FAMILY_STATUS",
+                      "CNT_CHILDREN", "CNT_FAM_MEMBERS"}
+PROTECTED_WORDS = (r"\b(gender|sex|male|female|wom[ae]n|m[ae]n|wife|husband|age|aged|old|older|young|younger|elderly|"
+                   r"birth|marital|married|single|divorced|widow\w*|pregnan\w*|children|family)\b")
+
+RISK_LEVEL = {"AUTO-APPROVE": "low", "MANUAL REVIEW": "moderate",
+              "SENIOR REVIEW": "elevated", "DECLINED": "high"}
+
+
+def label(feature: str) -> str:
+    return SHAP_LABELS.get(feature, feature)
+
+
+def improvement_direction(row: pd.DataFrame, feature: str) -> str | None:
+    """Counterfactual probe: does a higher or a lower value of this feature lower the
+    model's PD? Returns "higher", "lower", or None if neither small change helps."""
+    v = float(row[feature].iloc[0])
+    step = 0.05 if feature.startswith("EXT_SOURCE") else max(abs(v) * 0.1, 1e-3)
+    probes = {}
+    for name, new in (("higher", v + step), ("lower", v - step)):
+        if feature.startswith("EXT_SOURCE"):
+            new = min(max(new, 0.0), 1.0)
+        r = row.copy()
+        r[feature] = new
+        probes[name] = float(model.predict_proba(r)[0, 1])
+    base = float(model.predict_proba(row)[0, 1])
+    best = min(probes, key=probes.get)
+    if probes[best] >= base:
+        return None
+    # Domain rule: never advise lowering a credit bureau score, even where the trees
+    # are locally non-monotonic at the extremes.
+    if feature.startswith("EXT_SOURCE") and best == "lower":
+        return None
+    return best
+
+
+def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
+    """SHAP text for the loan officer, actionable-factor text, and number-free facts for the LLM."""
+    sdf = shap_frame(row)
+    lines = ["Top factors driving this decision:"]
+    for _, r in sdf.head(5).iterrows():
+        direction = "INCREASES" if r["shap_value"] > 0 else "DECREASES"
+        lines.append(f"  - {label(r['feature'])} = {r['feature_value']:.3f} "
+                     f"→ {direction} default risk by {abs(r['shap_value']):.3f}")
+
+    actionable = []
+    for _, r in sdf[sdf["feature"].isin(ACTIONABLE_FEATURES) & (sdf["shap_value"] > 0)].iterrows():
+        d = improvement_direction(row, r["feature"])
+        if d:
+            actionable.append({"feature": r["feature"], "label": label(r["feature"]),
+                               "value": r["feature_value"], "shap": r["shap_value"], "direction": d})
+        if len(actionable) == 3:
+            break
+    if not actionable:
+        actionable_context = "None of the top risk-increasing factors are directly actionable by the applicant."
+    else:
+        actionable_context = "\n".join(
+            ["Factors the applicant can improve to raise approval odds:"]
+            + [f"  - {a['label']} = {a['value']:.3f} → increases default risk by {a['shap']:.3f} "
+               f"(a {a['direction']} value would lower risk)" for a in actionable])
+
+    narrative_pool = sdf[~sdf["feature"].isin(PROTECTED_FEATURES)].head(6)
+    facts = {
+        "raising": [label(f) for f, v in zip(narrative_pool["feature"], narrative_pool["shap_value"]) if v > 0],
+        "lowering": [label(f) for f, v in zip(narrative_pool["feature"], narrative_pool["shap_value"]) if v <= 0],
+        "actionable": [f"{a['direction']} {a['label']}" for a in actionable],
+    }
+    return "\n".join(lines), actionable_context, facts
+
+
+def get_applicant_node(state: AgentState) -> AgentState:
+    row, _ = prepare_features(state["raw_features"])
+    prob = float(model.predict_proba(row)[0, 1])
+    state["applicant_data"] = {"default_probability": f"{prob:.2%}", "decision": get_decision(prob)}
+    state["shap_context"], state["actionable_context"], state["facts"] = get_shap_context(row)
+    return state
+
+
+def retrieve_policy_node(state: AgentState) -> AgentState:
+    if retriever is None:  # vector store not ready: the corpus is small, use all of it
+        docs = POLICY_DOCS
+    else:
+        docs = retriever.invoke(f"{state['question']} {state['applicant_data']['decision']}")
+    state["policy_context"] = "\n\n".join(d.page_content for d in docs)
+    return state
+
+
+# The LLM's job is narrative colour only; every figure and the decision itself come from
+# deterministic code. Its output is discarded in favour of a deterministic fallback if it:
+#   - states the decision                      - quotes any number (small models mislabel
+#   - names the wrong risk level                 figures, e.g. PD as a "credit score")
+#   - cites a protected attribute              - advises improvements on an approved applicant
+_LABEL_RE = re.compile("|".join(re.escape(l) for l in sorted(SHAP_LABELS.values(), key=len, reverse=True)),
+                       re.IGNORECASE)
+
+
+_UP = r"increas\w*|rais\w*|higher|boost\w*|extend\w*|longer|improv\w*"
+_DOWN = r"decreas\w*|reduc\w*|lower(?:ing)?|cut\w*|shorten\w*|shorter"
+
+
+def _stem(lbl: str) -> str:
+    """'Loan Term (Months)' -> 'Loan Term', 'Credit Bureau Score 3' -> 'Credit Bureau Score'."""
+    return re.sub(r"\s*\(.*?\)|\s+\d+$", "", lbl).strip()
+
+
+_STEM_RE = re.compile("|".join(re.escape(s) for s in sorted({_stem(l) for l in SHAP_LABELS.values()},
+                                                           key=len, reverse=True)), re.IGNORECASE)
+
+
+def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
+    """Return the name of the first guardrail the text breaks, or None if it passes."""
+    if re.search(r"\b(declin\w*|reject\w*|denied|approved)\b", text, re.IGNORECASE):
+        return "states the decision"
+    unlabelled = _LABEL_RE.sub("", text)  # factor names like "Credit Bureau Score 3" are fine
+    if re.search(r"\d", unlabelled):
+        return "quotes a number"
+    # A level word attached to "risk": "high risk", "high-risk", "risk level ... is high"
+    stated = re.findall(r"\b(low|moderate|medium|elevated|high)(?=[\s-]+(?:overall\s+)?risk\b)", text, re.IGNORECASE)
+    stated += re.findall(r"\brisk(?:\s+level)?\b[^.\n]{0,40}?\b(?:is|as|of)\s+(?:\w+\s+){0,2}?"
+                         r"(low|moderate|medium|elevated|high)\b", text, re.IGNORECASE)
+    if {s.lower().replace("medium", "moderate") for s in stated} - {RISK_LEVEL[decision]}:
+        return "names the wrong risk level"
+    if re.search(PROTECTED_WORDS, unlabelled, re.IGNORECASE):
+        return "cites a protected attribute"
+    if decision == "AUTO-APPROVE":
+        if re.search(rf"\b({_UP}|{_DOWN}|should|consider)\b", text, re.IGNORECASE):
+            return "advises an applicant who needs no changes"
+        return None
+    # Every piece of advice must match a model-verified direction for an actionable factor
+    allowed = {}
+    for item in facts["actionable"]:
+        direction, lbl = item.split(" ", 1)
+        allowed.setdefault(_stem(lbl).lower(), set()).add(direction)
+    # Look at what follows each change-verb: it must be a factor the model backs, in the
+    # model's direction, or the general outcome ("lower the risk", "improve their odds").
+    for m in re.finditer(rf"\b({_UP}|{_DOWN})\b((?:\W+\w+){{0,5}})", text, re.IGNORECASE):
+        verb, tail = m.group(1), m.group(2)
+        factor = _STEM_RE.search(tail)
+        if factor is None:
+            if re.search(r"\b(risk|odds|chances?|approval|likelihood|profile|application)\b", tail, re.IGNORECASE):
+                continue
+            return f"advises a change the model doesn't support ({verb}{tail.rstrip()})"
+        stem = factor.group(0)
+        ok = allowed.get(stem.lower(), set())
+        if not ok:
+            return f"advises a factor that isn't actionable ({verb} {stem})"
+        if verb.lower().startswith("improv"):  # direction-neutral wording is fine
+            continue
+        wanted = "higher" if re.fullmatch(_UP, verb, re.IGNORECASE) else "lower"
+        if wanted not in ok:
+            return f"gives advice that contradicts the model ({verb} {stem})"
+    return None
+
+
+def build_fact_sentence(decision: str, prob: str, shap_context: str) -> str:
+    """Deterministic, hallucination-free opening sentence — never delegated to the LLM."""
+    top_lines = [l.strip().lstrip("- ").strip() for l in shap_context.split("\n")[1:3] if l.strip()]
+    return (f"This application has a default probability of {prob} "
+            f"({RISK_BAND[decision]}), driven mainly by: {'; '.join(top_lines)}.")
+
+
+def build_fallback_narrative(decision: str, facts: dict) -> str:
+    """Used when the LLM is unavailable, returns nothing, or breaks a guardrail."""
+    if decision == "AUTO-APPROVE":
+        return "This applicant's profile keeps risk comfortably within the approval threshold — no further action is needed."
+    if not facts["actionable"]:
+        return "No directly actionable factors were identified among this applicant's top risk drivers."
+    return ("To raise approval odds, the applicant should focus on a "
+            f"{', a '.join(facts['actionable'])}.")
+
+
+def _join(items: list[str]) -> str:
+    return ", ".join(items) if items else "none"
+
+
+MAX_RETRIES = int(os.getenv("AGENT_MAX_RETRIES", "1"))
+
+
+def draft_narrative_node(state: AgentState) -> AgentState:
+    """Ask the LLM for a narrative, then run the guardrails on it."""
+    decision = state["applicant_data"]["decision"]
+    facts = state["facts"]
+    state["attempts"] += 1
+
+    if decision == "AUTO-APPROVE":
+        task = "Explain briefly what makes this a strong application. Do not suggest any changes."
+    elif facts["actionable"]:
+        task = "Say which of the actionable changes listed above the applicant should focus on."
+    else:
+        task = "Say plainly that none of the main risk drivers are within the applicant's control."
+
+    # Number-free facts only: the model can't misquote a figure it never sees.
+    prompt = f"""You are a credit risk analyst assistant. In one or two short sentences of plain
+English, answer the loan officer's question using only the facts below.
+
+FACTS (the officer already sees every figure):
+- Overall risk level: {RISK_LEVEL[decision]}
+- Factors raising this applicant's risk: {_join(facts['raising'])}
+- Factors lowering this applicant's risk: {_join(facts['lowering'])}
+- Actionable changes that would lower risk: {_join(facts['actionable'])}
+
+RETRIEVED POLICY (general rules, not facts about this applicant):
+{state['policy_context']}
+
+QUESTION: {state['question']}
+
+RULES:
+- {task}
+- Mention factors by name only. Never write numbers, scores, percentages or amounts.
+- Never use the words approved, declined, rejected or denied.
+"""
+    if state["violation"]:  # self-correction: tell the model why its last draft was rejected
+        prompt += (f"\nYour previous answer was rejected because it {state['violation']}:\n"
+                   f"\"{state['narrative']}\"\nWrite a corrected answer that follows every rule.\n")
+
+    narrative = ""
+    try:
+        with _llm_lock:
+            if isinstance(llm, LlamaCppLLM) and state["attempts"] > 1:
+                # At temperature 0 a small model repeats the rejected draft verbatim; a retry
+                # needs some variety (seeded, so results stay reproducible)
+                narrative = llm.invoke(prompt, temperature=0.7).strip()
+            else:
+                narrative = llm.invoke(prompt).strip()
+        narrative = re.sub(r"^FINAL (ANSWER|DECISION)\s*:.*\n*", "", narrative, flags=re.IGNORECASE).strip()
+    except Exception as e:
+        print(f"LLM call failed: {e}")
+
+    state["narrative"] = narrative
+    state["violation"] = guardrail_violation(narrative, decision, facts) if narrative else "was empty"
+    if narrative and state["violation"]:
+        print(f"LLM draft {state['attempts']} rejected ({state['violation']}): {narrative!r}")
+    return state
+
+
+def route_after_draft(state: AgentState) -> str:
+    if state["violation"] and state["violation"] != "was empty" and state["attempts"] <= MAX_RETRIES:
+        return "draft_narrative"
+    return "finalize"
+
+
+def finalize_node(state: AgentState) -> AgentState:
+    """Deterministic fact sentence + the LLM narrative if it passed, else the fallback."""
+    decision = state["applicant_data"]["decision"]
+    state["llm_used"] = bool(state["narrative"]) and state["violation"] is None
+    narrative = state["narrative"] if state["llm_used"] else build_fallback_narrative(decision, state["facts"])
+    fact_sentence = build_fact_sentence(decision, state["applicant_data"]["default_probability"],
+                                        state["shap_context"])
+    state["answer"] = f"FINAL ANSWER: {decision}\n\n{fact_sentence} {narrative}"
+    return state
+
+
+#   get_applicant → retrieve_policy → draft_narrative ⇄ (guardrails, ≤ MAX_RETRIES) → finalize
+#                                  ↘ (LLM unavailable) ─────────────────────────────↗
+_graph = StateGraph(AgentState)
+_graph.add_node("get_applicant", get_applicant_node)
+_graph.add_node("retrieve_policy", retrieve_policy_node)
+_graph.add_node("draft_narrative", draft_narrative_node)
+_graph.add_node("finalize", finalize_node)
+_graph.set_entry_point("get_applicant")
+_graph.add_edge("get_applicant", "retrieve_policy")
+_graph.add_conditional_edges("retrieve_policy", lambda s: "draft_narrative" if llm is not None else "finalize",
+                             ["draft_narrative", "finalize"])
+_graph.add_conditional_edges("draft_narrative", route_after_draft, ["draft_narrative", "finalize"])
+_graph.add_edge("finalize", END)
+agent = _graph.compile()
+
+
+def _initial_state(raw: dict, question: str) -> dict:
+    prepare_features(raw)  # validate before running the graph, so bad input raises InputError
+    return {
+        "question": question, "raw_features": raw, "applicant_data": {},
+        "policy_context": "", "shap_context": "", "actionable_context": "",
+        "facts": {}, "narrative": "", "violation": None, "attempts": 0,
+        "llm_used": False, "answer": "",
+    }
+
+
+def ask_stream(raw: dict, question: str):
+    """Yield the agent state after every graph step, so a UI can show the deterministic
+    result immediately and the LLM's drafts / guardrail decisions as they happen."""
+    yield from agent.stream(_initial_state(raw, question), stream_mode="values")
+
+
+def ask(raw: dict, question: str) -> dict:
+    result = agent.invoke(_initial_state(raw, question))
+    return {
+        "decision": result["applicant_data"]["decision"],
+        "default_probability": result["applicant_data"]["default_probability"],
+        "shap_context": result["shap_context"],
+        "answer": result["answer"],
+        "llm_used": result["llm_used"],
+        "llm_attempts": result["attempts"],
+        "guardrail_rejection": result["violation"] if not result["llm_used"] else None,
+    }
