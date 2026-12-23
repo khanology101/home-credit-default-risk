@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from api import core
-from api.ui import demo
+from api.ui import LAUNCH_KW, demo
 
 app = FastAPI(
     title="Credit Decisioning API",
@@ -92,4 +92,4 @@ def portfolio():
 
 
 # Mounted last so the API routes above take precedence over the UI's catch-all path.
-app = gr.mount_gradio_app(app, demo, path="/")
+app = gr.mount_gradio_app(app, demo, path="/", **LAUNCH_KW)

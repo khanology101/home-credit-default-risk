@@ -16,7 +16,7 @@ except ImportError:  # local runs without the spaces package
 os.environ.setdefault("LLM_BACKEND", "zerogpu")
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 
-from api.ui import demo  # noqa: E402
+from api.ui import LAUNCH_KW, demo  # noqa: E402
 
 if __name__ == "__main__":
-    demo.launch()
+    demo.launch(**LAUNCH_KW)

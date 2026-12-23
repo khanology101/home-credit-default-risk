@@ -53,11 +53,31 @@ def used(feature: str) -> bool:
 
 def badge(decision: str, pd_pct: str) -> str:
     bg, fg = BADGE_COLORS[decision]
-    return (f"<div style='display:flex;align-items:center;gap:16px'>"
-            f"<span style='background:{bg};color:{fg};padding:6px 16px;border-radius:999px;"
-            f"font-weight:700'>{decision}</span>"
-            f"<span style='font-size:1.6em;font-weight:700'>{pd_pct}</span>"
-            f"<span style='opacity:.7'>probability of default</span></div>")
+    return (f"<div class='kv'><span>Decision</span>"
+            f"<span class='pill' style='background:{bg};color:{fg};border-color:{fg}55'>{decision}</span></div>"
+            f"<div class='kv'><span>Default probability</span><span class='big'>{pd_pct}</span></div>"
+            f"<div class='muted small'>Model estimate of the probability of default.</div>")
+
+
+# Scorer inputs in the order of `inputs` below, for the applicant summary on the AI Agent page
+INPUT_FEATURES = ["EXT_SOURCE_1", "EXT_SOURCE_2", "EXT_SOURCE_3", "AMT_INCOME_TOTAL", "AMT_CREDIT",
+                  "AMT_ANNUITY", "AMT_GOODS_PRICE", "AGE_YEARS", "EMPLOYMENT_YEARS", "CNT_FAM_MEMBERS",
+                  "CNT_CHILDREN", "NAME_CONTRACT_TYPE", "NAME_INCOME_TYPE", "NAME_EDUCATION_TYPE",
+                  "NAME_FAMILY_STATUS", "NAME_HOUSING_TYPE", "OCCUPATION_TYPE", "FLAG_OWN_CAR", "FLAG_OWN_REALTY"]
+
+
+def applicant_card(*inputs) -> str:
+    """Read-only summary of what is entered on the Scorer page (never raises)."""
+    items = []
+    for feature, v in zip(INPUT_FEATURES, inputs):
+        if v in (None, "", NOT_PROVIDED) or not (used(feature) or feature in ("AGE_YEARS", "EMPLOYMENT_YEARS")
+                                                and used("DAYS_BIRTH" if feature == "AGE_YEARS" else "DAYS_EMPLOYED")):
+            continue
+        if isinstance(v, (int, float)):
+            v = f"{v:,.0f}" if abs(v) >= 1000 else f"{v:g}"
+        items.append(f"<div><span>{FIELD_NAMES.get(feature, feature)}:</span> <b>{v}</b></div>")
+    body = "".join(items) or "<div>No applicant entered yet: fill in the Scorer page or load the example.</div>"
+    return f"<div class='info-card'><div class='info-title'>Current applicant (from Scorer)</div><div class='info-grid'>{body}</div></div>"
 
 
 def collect(ext1, ext2, ext3, income, credit, annuity, goods, age, emp_years,
@@ -102,14 +122,18 @@ def shap_chart(factors: list[dict]) -> go.Figure:
         x=[f["shap_value"] for f in factors],
         y=[core.label(f["feature"]) for f in factors],
         orientation="h",
-        marker_color=["#dc2626" if f["shap_value"] > 0 else "#16a34a" for f in factors],
+        marker_color=["#ef4444" if f["shap_value"] > 0 else "#22c55e" for f in factors],
+        marker_cornerradius=4,
         customdata=["missing" if f["feature_value"] is None else f"{f['feature_value']:.4g}" for f in factors],
         hovertemplate="%{y}<br>value: %{customdata}<br>SHAP: %{x:+.3f}<extra></extra>",
     ))
     fig.update_layout(
-        height=360, margin=dict(l=10, r=10, t=30, b=10),
+        template="plotly_white", height=340, margin=dict(l=10, r=10, t=36, b=10),
         title="Red raises default risk, green lowers it (SHAP, log-odds)",
-        title_font_size=13, xaxis_title=None,
+        title_font=dict(size=12, color="#64748b"), font=dict(size=11, color="#334155"),
+        paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        xaxis=dict(zeroline=True, zerolinecolor="#94a3b8", gridcolor="#e2e8f0", griddash="dash"),
+        yaxis=dict(gridcolor="#e2e8f0", griddash="dash"),
     )
     return fig
 
@@ -225,6 +249,7 @@ lifetime default probability; objective = total expected profit.</sub>
 
 
 def dashboard_md() -> str:
+    """Detailed tables behind the dashboard cards."""
     m = core.METRICS
     bands = "\n".join(
         f"| {b} | {v['share']:.1%} | {v['mean_predicted_pd']:.1%} | {v['actual_default_rate']:.1%} |"
@@ -241,95 +266,282 @@ def dashboard_md() -> str:
 | Policy band | Share of applicants | Mean predicted PD | Actual default rate |
 |---|---|---|---|
 {bands}
-
-**AI agent:** {core.agent_status}
 """
 
 
+def kpi(label: str, value: str, sub: str, color: str) -> str:
+    return (f"<div class='kpi' style='--accent:{color}'><div class='kpi-label'>{label}</div>"
+            f"<div class='kpi-value'>{value}</div><div class='kpi-sub'>{sub}</div></div>")
+
+
+def kv_rows(pairs) -> str:
+    return "<div class='kv-grid'>" + "".join(
+        f"<div class='kv-row'><span>{k}</span><b>{v}</b></div>" for k, v in pairs) + "</div>"
+
+
+def dashboard_html() -> str:
+    """Page header, KPI cards and summary cards, from the aggregate JSON files only."""
+    m = core.METRICS
+    status = core.agent_status
+    dot = "#16a34a" if status == "ready" else "#d97706" if status.startswith("starting") else "#dc2626"
+    head = (f"<div class='page-head'><h1>Portfolio Overview</h1><div class='muted'>AI agent: "
+            f"<b style='color:{dot}'>● {status[:1].upper() + status[1:]}</b> · {core.LLM_NAME if core.llm else 'no LLM'}"
+            f"</div></div>")
+    try:
+        p = core.portfolio_summary()
+    except Exception as e:  # PortfolioUnavailable or an unreadable file
+        msg = str(e) if isinstance(e, core.PortfolioUnavailable) else f"Portfolio results could not be read ({type(e).__name__})."
+        portfolio = f"<div class='card-html'><h3>Portfolio (CPLEX optimization)</h3><p class='muted'>{msg}</p></div>"
+    else:
+        a, rob, bt = p["assumptions"], p["robustness"], p["backtest"]
+        c = p["caps"][p["published_cap"]]
+        r = rob["expected_annualised_return_effective"]
+        stale = ("<p class='warn'>These results were computed with a different model than the one being served.</p>"
+                 if not p.get("matches_deployed_model") else "")
+        cards = "".join([
+            kpi("Loans selected", f"{c['loans_selected']}", f"of {a['candidates']} candidates", "#0b4fb3"),
+            kpi("Capital deployed", f"{c['capital_deployed'] / 1e6:.2f}M", "dataset currency units", "#16a34a"),
+            kpi("Expected annual return", f"{c['expected_annualised_return_effective']:.2%}",
+                "effective, before costs", "#d97706"),
+            kpi("Avg default prob", f"{c['avg_predicted_pd']:.2%}", "selected loans, predicted", "#dc2626"),
+        ])
+        summary = kv_rows([
+            ("Loans selected", f"{c['loans_selected']}"),
+            ("Per-loan cap", f"{p['published_cap']} of budget"),
+            ("Capital deployed", f"{c['capital_deployed']:,.0f}"),
+            ("Budget used", f"{c['budget_used_share']:.2%}"),
+            ("Expected profit", f"{c['expected_profit']:,.0f}"),
+            (f"Return range ({rob['samples']} samples)", f"{r['p5']:.2%} – {r['p95']:.2%}"),
+            ("Backtest: predicted default", f"{bt['avg_predicted_pd']:.2%}"),
+            ("Backtest: actual default", f"{bt['actual_default_rate']:.2%} (95% CI {bt['actual_default_rate_95ci'][0]:.2%}"
+                                         f" – {bt['actual_default_rate_95ci'][1]:.2%})"),
+        ])
+        portfolio = (f"<div class='kpis'>{cards}</div><div class='card-html'><h3>Portfolio Summary</h3>{stale}{summary}"
+                     f"<p class='muted small'>CPLEX selects loans to maximise expected profit; loans priced at "
+                     f"{a['loan_rate_nominal_annual']:.0%} nominal. Backtest over {bt['distinct_loans']:,} distinct loans.</p></div>")
+    model = kv_rows([
+        ("Test AUC-ROC", f"{m['auc_roc']}"), ("Gini", f"{m['gini']}"),
+        ("KS", f"{m['ks']}"), ("PR-AUC", f"{m['pr_auc']}"),
+        ("Brier score", f"{m['brier']}"), ("Calibration error (ECE)", f"{m['ece']}"),
+        ("Mean predicted PD", f"{m['mean_predicted_pd']:.2%}"), ("Actual default rate", f"{m['actual_default_rate']:.2%}"),
+    ])
+    model_card = (f"<div class='card-html'><h3>Champion Model</h3>{model}<p class='muted small'>XGBoost, "
+                  f"{m['n_features']} features, {m['n_trees']} trees, hold-out n={m['test_size']:,}. "
+                  f"No protected attributes (gender, age, family status) are used.</p></div>")
+    return head + portfolio + model_card
+
+
+def dashboard():
+    return dashboard_html(), dashboard_md()
+
+
+THEME = gr.themes.Soft(
+    primary_hue="blue", neutral_hue="slate",
+    font=["Inter", "system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"],
+).set(
+    body_background_fill="#f8fafc",
+    button_primary_background_fill="#0b3d91", button_primary_background_fill_hover="#0b4fb3",
+    button_primary_text_color="#ffffff", button_large_radius="8px", button_medium_radius="8px",
+    input_radius="8px", block_radius="12px",
+    block_title_background_fill="transparent", block_title_text_color="#64748b", block_title_padding="0",
+    block_title_text_weight="400", block_label_background_fill="transparent", block_label_text_color="#64748b",
+    block_shadow="none", block_border_width="0px",
+)
+
+CSS = """
+.gradio-container {max-width: 100% !important; padding: 0 !important; margin: 0 !important; background: #f8fafc;}
+.gradio-container > .main, .gradio-container .wrap, .gradio-container .contain {padding: 0 !important; margin: 0 !important; max-width: 100% !important;}
+body {margin: 0;}
+#shell {gap: 0 !important; min-height: 100vh; flex-wrap: nowrap;}
+#sidebar {background: linear-gradient(180deg, #0b3d91 0%, #062c6e 100%); padding: 20px 10px !important;
+          min-height: 100vh; position: sticky; top: 0; align-self: flex-start; gap: 6px !important;
+          border-radius: 0 !important;}
+#sidebar .brand {padding: 4px 12px 20px; border-bottom: 1px solid #ffffff22; margin-bottom: 10px;}
+#sidebar .brand-title {color: #fff; font-size: 1.35em; font-weight: 700;}
+#sidebar .brand-sub {color: #93c5fd; font-size: .85em;}
+#sidebar .side-foot {color: #93c5fd; font-size: .78em; padding: 16px 12px 0; border-top: 1px solid #ffffff22;
+                     margin-top: 24px; line-height: 1.6;}
+#sidebar .html-container, #sidebar .prose {background: transparent !important; padding: 0 !important;}
+.nav {background: transparent !important; color: #dbeafe !important; border: none !important; box-shadow: none !important;
+      justify-content: flex-start !important; font-weight: 500 !important; padding: 10px 14px !important;}
+.nav:hover {background: #ffffff18 !important;}
+.nav.active {background: #1d64d8 !important; color: #fff !important;}
+#main {padding: 28px 32px !important; background: #f8fafc;}
+.page-head h1 {font-size: 1.7em; font-weight: 700; color: #1e293b; margin: 0 0 4px;}
+.page-head {margin-bottom: 18px;}
+.muted {color: #64748b;} .small {font-size: .85em;}
+.kpis {display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 18px; margin-bottom: 22px;}
+.kpi {background: #fff; border-radius: 12px; padding: 20px 22px; border-left: 4px solid var(--accent);
+      box-shadow: 0 1px 3px #0f172a14, 0 1px 2px #0f172a0a;}
+.kpi-label {font-size: .78em; letter-spacing: .08em; text-transform: uppercase; color: #64748b;}
+.kpi-value {font-size: 2em; font-weight: 700; color: var(--accent); margin: 6px 0 2px;}
+.kpi-sub {font-size: .82em; color: #64748b;}
+.card-html, .card {background: #fff !important; border-radius: 12px !important; padding: 22px 24px !important;
+                   box-shadow: 0 1px 3px #0f172a14, 0 1px 2px #0f172a0a; border: none !important; margin-bottom: 22px;}
+.card-html h3, .card h3 {font-size: 1.15em; font-weight: 700; color: #1e293b; margin: 0 0 12px;}
+.kv-grid {display: grid; grid-template-columns: 1fr 1fr; column-gap: 28px;}
+.kv-row {display: flex; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid #e2e8f0; color: #475569;}
+.kv-row b {color: #0f172a; text-align: right;}
+.kv {display: flex; justify-content: space-between; align-items: center; padding: 10px 0; color: #475569;}
+.pill {padding: 5px 14px; border-radius: 999px; font-weight: 700; font-size: .85em; border: 1px solid;}
+.big {font-size: 1.9em; font-weight: 700; color: #0f172a;}
+.warn {color: #9a3412; background: #ffedd5; padding: 8px 12px; border-radius: 8px;}
+.info-card {background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 16px 18px;}
+.info-title {color: #1d4ed8; font-weight: 700; font-size: .8em; letter-spacing: .05em; text-transform: uppercase; margin-bottom: 8px;}
+.info-grid {display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 6px 20px;
+            color: #2563eb; font-size: .9em;}
+.info-grid b {color: #0f172a; font-weight: 500;}
+.qpill {border-radius: 999px !important; font-size: .82em !important; font-weight: 400 !important;
+        background: #fff !important; border: 1px solid #cbd5e1 !important; color: #475569 !important;}
+.qpill:hover {background: #0b3d91 !important; color: #fff !important; border-color: #0b3d91 !important;}
+.card table {width: 100%; border-collapse: collapse; font-size: .9em; display: table !important;}
+.card th, .card td {border: none !important; border-bottom: 1px solid #e2e8f0 !important; padding: 8px 4px !important; background: transparent !important;}
+.card div:has(> table) {border: none !important; box-shadow: none !important;}
+.card th {color: #64748b; font-weight: 500; text-align: left;}
+footer {display: none !important;}
+@media (max-width: 820px) {
+  #shell {flex-direction: column; flex-wrap: wrap;}
+  #sidebar {min-height: auto; position: static; width: 100% !important; flex-direction: row !important;
+            flex-wrap: wrap; align-items: center;}
+  #sidebar .brand, #sidebar .side-foot {display: none;}
+  .nav {flex: 1 1 auto !important;}
+  #main {padding: 18px 14px !important;}
+  .kv-grid {grid-template-columns: 1fr;}
+}
+"""
+
+# Always render the light design: Gradio follows the visitor's system dark mode otherwise.
+JS = """() => {
+  const u = new URL(window.location);
+  if (u.searchParams.get('__theme') !== 'light') { u.searchParams.set('__theme', 'light'); window.location.replace(u); }
+}"""
+
+LAUNCH_KW = dict(theme=THEME, css=CSS, js=JS)
+
+PAGES = ["Dashboard", "Scorer", "AI Agent"]
+ICONS = {"Dashboard": "▦", "Scorer": "⌕", "AI Agent": "◎"}
+
 with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as demo:
-    gr.Markdown("# Credit Decisioning System\nXGBoost scoring · SHAP explanations · "
-                "CPLEX portfolio optimization · LangGraph RAG agent on a local open-weights LLM")
+    with gr.Row(elem_id="shell", equal_height=False):
+        with gr.Column(elem_id="sidebar", scale=0, min_width=220):
+            gr.HTML("<div class='brand'><div class='brand-title'>Credit</div>"
+                    "<div class='brand-sub'>Decisioning System</div></div>")
+            navs = [gr.Button(f"{ICONS[p]}  {p}", elem_classes=["nav", "active"] if i == 0 else ["nav"])
+                    for i, p in enumerate(PAGES)]
+            gr.HTML("<div class='side-foot'>XGBoost + LangGraph + CPLEX<br>Open-weights LLM on ZeroGPU</div>")
 
-    with gr.Tab("Dashboard"):
-        dash = gr.Markdown()
-        gr.Button("Refresh", size="sm").click(dashboard_md, outputs=dash, api_name="dashboard", api_visibility="undocumented")
+        with gr.Column(elem_id="main", scale=1):
+            # ---------------------------------------------------------------- Dashboard
+            with gr.Column(visible=True) as page_dash:
+                dash = gr.HTML()
+                with gr.Accordion("Detailed tables: all per-loan caps, backtest, policy bands", open=False):
+                    dash_details = gr.Markdown()
+                gr.Button("Refresh", size="sm").click(dashboard, outputs=[dash, dash_details],
+                                                      api_name="dashboard", api_visibility="undocumented")
 
-    with gr.Tab("Scorer"):
-        gr.Markdown("Fields marked *required* must be filled in: they are present in over 99.5% of "
-                    "training applications. "
-                    + ("Optional fields left blank are passed to the model as missing values. "
-                       if core.NATIVE_MISSING else
-                       "Blank fields, and fields not shown, use typical values from the training data. ")
-                    + "Ratios are computed from the amounts you enter.")
-        with gr.Row():
-            with gr.Column():
-                with gr.Group():
-                    ext1 = gr.Number(None, label=field_label("EXT_SOURCE_1", ", 0-1"), minimum=0, maximum=1, step=0.01)
-                    ext2 = gr.Number(None, label=field_label("EXT_SOURCE_2", ", 0-1"), minimum=0, maximum=1, step=0.01)
-                    ext3 = gr.Number(None, label=field_label("EXT_SOURCE_3", ", 0-1"), minimum=0, maximum=1, step=0.01)
-                with gr.Row():
-                    income = gr.Number(None, label=field_label("AMT_INCOME_TOTAL"), minimum=1)
-                    credit = gr.Number(None, label=field_label("AMT_CREDIT"), minimum=1)
-                with gr.Row():
-                    annuity = gr.Number(None, label=field_label("AMT_ANNUITY"), minimum=1)
-                    goods = gr.Number(None, label=field_label("AMT_GOODS_PRICE"), minimum=1)
-                with gr.Row():
-                    age = gr.Number(None, label="Age (years)", minimum=18, maximum=100,
-                                    visible=used("AGE_YEARS") or used("DAYS_BIRTH"))
-                    emp = gr.Number(None, label=field_label("EMPLOYMENT_YEARS"), minimum=0, maximum=60,
-                                    info="Leave blank if not currently employed (pensioner or unemployed); "
-                                         "that is what a blank meant in the training data.")
-                with gr.Row():
-                    fam = gr.Number(None, label="Family members", minimum=1, maximum=20, precision=0,
-                                    visible=used("CNT_FAM_MEMBERS"))
-                    kids = gr.Number(None, label="Children", minimum=0, maximum=19, precision=0,
-                                     visible=used("CNT_CHILDREN"))
-                with gr.Accordion("Applicant profile", open=False):
-                    def choice(feature, label):
-                        return gr.Dropdown([NOT_PROVIDED] + [c for c in CAT.get(feature, {}) if c != "MISSING"],
-                                           value=NOT_PROVIDED, label=field_label(feature) if used(feature) else label,
-                                           visible=used(feature))
-                    contract = choice("NAME_CONTRACT_TYPE", "Contract type")
-                    income_type = choice("NAME_INCOME_TYPE", "Income type")
-                    education = choice("NAME_EDUCATION_TYPE", "Education")
-                    family = choice("NAME_FAMILY_STATUS", "Family status")
-                    housing = choice("NAME_HOUSING_TYPE", "Housing")
-                    occupation = choice("OCCUPATION_TYPE", "Occupation")
-                    own_car = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
-                                       label=field_label("FLAG_OWN_CAR"), visible=used("FLAG_OWN_CAR"))
-                    own_realty = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
-                                          label=field_label("FLAG_OWN_REALTY"), visible=used("FLAG_OWN_REALTY"))
-                with gr.Row():
-                    example_btn = gr.Button("Load example applicant", size="sm")
-                    score_btn = gr.Button("Score applicant", variant="primary")
-                gr.Markdown("<sub>The example is synthetic: made-up values, not a real applicant.</sub>")
-            with gr.Column():
-                decision_html = gr.HTML()
-                details_md = gr.Markdown()
-                shap_plot = gr.Plot()
+            # ---------------------------------------------------------------- Scorer
+            with gr.Column(visible=False) as page_score:
+                gr.HTML("<div class='page-head'><h1>Applicant Scorer</h1></div>")
+                with gr.Row(equal_height=False):
+                    with gr.Column(elem_classes="card", scale=1):
+                        gr.HTML("<h3>Applicant Features</h3><div class='muted small'>Fields marked (required) are "
+                                "present in over 99.5% of training applications. "
+                                + ("Optional fields left blank are passed to the model as missing values. "
+                                   if core.NATIVE_MISSING else
+                                   "Blank fields use typical values from the training data. ")
+                                + "Ratios are computed from the amounts you enter.</div>")
+                        with gr.Row():
+                            ext1 = gr.Number(None, label=field_label("EXT_SOURCE_1", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                            ext2 = gr.Number(None, label=field_label("EXT_SOURCE_2", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                        with gr.Row():
+                            ext3 = gr.Number(None, label=field_label("EXT_SOURCE_3", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                            income = gr.Number(None, label=field_label("AMT_INCOME_TOTAL"), minimum=1)
+                        with gr.Row():
+                            credit = gr.Number(None, label=field_label("AMT_CREDIT"), minimum=1)
+                            annuity = gr.Number(None, label=field_label("AMT_ANNUITY"), minimum=1)
+                        with gr.Row():
+                            goods = gr.Number(None, label=field_label("AMT_GOODS_PRICE"), minimum=1)
+                            emp = gr.Number(None, label=field_label("EMPLOYMENT_YEARS"), minimum=0, maximum=60,
+                                            info="Blank if not currently employed (pensioner or unemployed).")
+                        with gr.Row():
+                            age = gr.Number(None, label="Age (years)", minimum=18, maximum=100,
+                                            visible=used("AGE_YEARS") or used("DAYS_BIRTH"))
+                            fam = gr.Number(None, label="Family members", minimum=1, maximum=20, precision=0,
+                                            visible=used("CNT_FAM_MEMBERS"))
+                            kids = gr.Number(None, label="Children", minimum=0, maximum=19, precision=0,
+                                             visible=used("CNT_CHILDREN"))
+                        with gr.Accordion("Applicant profile", open=False):
+                            def choice(feature, label):
+                                return gr.Dropdown([NOT_PROVIDED] + [c for c in CAT.get(feature, {}) if c != "MISSING"],
+                                                   value=NOT_PROVIDED, label=field_label(feature) if used(feature) else label,
+                                                   visible=used(feature))
+                            with gr.Row():
+                                contract = choice("NAME_CONTRACT_TYPE", "Contract type")
+                                income_type = choice("NAME_INCOME_TYPE", "Income type")
+                            with gr.Row():
+                                education = choice("NAME_EDUCATION_TYPE", "Education")
+                                family = choice("NAME_FAMILY_STATUS", "Family status")
+                            with gr.Row():
+                                housing = choice("NAME_HOUSING_TYPE", "Housing")
+                                occupation = choice("OCCUPATION_TYPE", "Occupation")
+                            with gr.Row():
+                                own_car = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
+                                                   label=field_label("FLAG_OWN_CAR"), visible=used("FLAG_OWN_CAR"))
+                                own_realty = gr.Radio(["Yes", "No", NOT_PROVIDED], value=NOT_PROVIDED,
+                                                      label=field_label("FLAG_OWN_REALTY"), visible=used("FLAG_OWN_REALTY"))
+                        score_btn = gr.Button("Score Applicant", variant="primary", size="lg")
+                        with gr.Row():
+                            example_btn = gr.Button("Load example applicant", size="sm")
+                        gr.HTML("<div class='muted small'>The example is synthetic: made-up values, not a real applicant.</div>")
+                    with gr.Column(elem_classes="card", scale=1):
+                        gr.HTML("<h3>Decision</h3>")
+                        decision_html = gr.HTML("<div class='muted'>Score an applicant to see the decision.</div>")
+                        gr.HTML("<h3 style='margin-top:14px;font-size:1em'>Top SHAP Factors</h3>")
+                        shap_plot = gr.Plot(show_label=False)
+                        details_md = gr.Markdown()
+
+            # ---------------------------------------------------------------- AI Agent
+            with gr.Column(visible=False) as page_agent:
+                gr.HTML("<div class='page-head'><h1>AI Loan Officer Agent</h1><div class='muted'>The agent uses the "
+                        "applicant from the Scorer page. It retrieves the relevant credit policy (FAISS), reads the "
+                        "SHAP factors, and an open-weights LLM writes the narrative inside guardrails. The decision "
+                        "appears at once; the narrative usually follows within a few seconds.</div></div>")
+                applicant_html = gr.HTML(applicant_card())
+                with gr.Column(elem_classes="card"):
+                    gr.HTML("<h3 style='font-size:1em'>Sample Questions</h3>")
+                    with gr.Row():
+                        qbtns = [gr.Button(q, size="sm", elem_classes="qpill", scale=0) for q in SAMPLE_QUESTIONS]
+                    question = gr.Textbox(SAMPLE_QUESTIONS[0], label="Your Question", lines=3, max_length=1000)
+                    ask_btn = gr.Button("Ask Agent", variant="primary", size="lg")
+                with gr.Column(elem_classes="card"):
+                    gr.HTML("<h3>Agent Answer</h3>")
+                    agent_decision = gr.HTML("<div class='muted'>Ask a question to see the agent's answer.</div>")
+                    agent_md = gr.Markdown()
 
     inputs = [ext1, ext2, ext3, income, credit, annuity, goods, age, emp, fam, kids,
               contract, income_type, education, family, housing, occupation, own_car, own_realty]
+    pages = [page_dash, page_score, page_agent]
+
+    def show(i):
+        return ([gr.update(visible=j == i) for j in range(len(pages))]
+                + [gr.update(elem_classes=["nav", "active"] if j == i else ["nav"]) for j in range(len(navs))])
+
+    for i, nav in enumerate(navs):
+        ev = nav.click(lambda i=i: show(i), outputs=pages + navs, show_progress="hidden", queue=False)
+        if PAGES[i] == "AI Agent":
+            ev.then(applicant_card, inputs, applicant_html, show_progress="hidden", queue=False)
+
     score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_name="score", api_visibility="undocumented")
     example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
                                                     "age", "emp", "fam", "kids", "contract", "income_type",
                                                     "education", "family", "housing", "occupation", "own_car",
                                                     "own_realty")],
                       outputs=inputs, api_name="example", api_visibility="undocumented")
+    for b, q in zip(qbtns, SAMPLE_QUESTIONS):
+        b.click(lambda q=q: q, outputs=question, show_progress="hidden", queue=False)
+    ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
+                  concurrency_limit=1, api_name="ask", api_visibility="undocumented")
 
-    with gr.Tab("AI Agent"):
-        gr.Markdown("The agent uses the applicant entered on the **Scorer** tab. It retrieves "
-                    "relevant credit policy (FAISS), reads the SHAP factors, and a local LLM "
-                    "adds narrative inside guardrails. The decision appears at once; the narrative "
-                    "takes about 30 s on the free CPU.")
-        question = gr.Textbox(SAMPLE_QUESTIONS[0], label="Question", lines=2, max_length=1000)
-        gr.Examples([[q] for q in SAMPLE_QUESTIONS], inputs=question, label="Sample questions")
-        ask_btn = gr.Button("Ask agent", variant="primary")
-        agent_decision = gr.HTML()
-        agent_md = gr.Markdown()
-        ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
-                      concurrency_limit=1, api_name="ask", api_visibility="undocumented")
-
-    demo.load(dashboard_md, outputs=dash)
+    demo.load(dashboard, outputs=[dash, dash_details])
 
 demo.queue(max_size=20)
