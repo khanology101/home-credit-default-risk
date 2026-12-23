@@ -25,7 +25,7 @@ SAMPLE_QUESTIONS = [
 NOT_PROVIDED = "Not provided"
 FIELD_NAMES = {
     "EXT_SOURCE_1": "Credit bureau score 1", "EXT_SOURCE_2": "Credit bureau score 2",
-    "EXT_SOURCE_3": "Credit bureau score 3", "AMT_INCOME_TOTAL": "Annual income", "AMT_CREDIT": "Loan amount",
+    "EXT_SOURCE_3": "Credit bureau score 3", "AMT_INCOME_TOTAL": "Monthly income (assumed unit)", "AMT_CREDIT": "Loan amount",
     "AMT_ANNUITY": "Loan annuity", "AMT_GOODS_PRICE": "Goods price", "EMPLOYMENT_YEARS": "Employment (years)",
     "NAME_CONTRACT_TYPE": "Contract type", "NAME_INCOME_TYPE": "Income type", "NAME_EDUCATION_TYPE": "Education",
     "NAME_HOUSING_TYPE": "Housing", "OCCUPATION_TYPE": "Occupation", "FLAG_OWN_CAR": "Owns a car",
@@ -141,7 +141,6 @@ def run_ask(question, *inputs):
         raise gr.Error("Enter a question first.")
     try:
         steps = core.ask_stream(collect(*inputs), question[:1000])
-        trace = []
         for state in steps:
             data = state["applicant_data"]
             if not data:
@@ -152,16 +151,20 @@ def run_ask(question, *inputs):
                 for l in state["shap_context"].split("\n")[1:])
             fact = core.build_fact_sentence(decision, prob, state["shap_context"])
 
+            # Draft events come from draft_log, so drafts made inside one GPU call all show up
+            trace = [f"Draft {d['attempt']} rejected by guardrail: *{d['violation']}*"
+                     for d in state.get("draft_log", []) if d["violation"] and d["violation"] != "was empty"]
+            if state.get("retry_skipped"):
+                trace.append("retry skipped: not enough time before the limit")
+            if state.get("llm_error"):
+                trace.append(f"LLM unavailable: {state['llm_error']}")
             if state["answer"]:
                 narrative = state["answer"].split("\n\n", 1)[-1][len(fact):].strip()
                 source = (f"Narrative written by the local LLM ({core.LLM_NAME})" if state["llm_used"]
                           else "Narrative from the deterministic fallback (LLM unavailable or its drafts failed the guardrails)")
                 body = f"{fact} {narrative}\n\n<sub>{source}</sub>"
             else:
-                if state["attempts"] and state["violation"]:
-                    trace.append(f"Draft {state['attempts']} rejected by guardrail: *{state['violation']}*")
-                status = "retrying" if trace else ("writing a narrative" if core.llm else "finishing")
-                body = f"{fact}\n\n⏳ *Agent is {status}…*"
+                body = f"{fact}\n\n⏳ *Agent is {'writing a narrative' if core.llm else 'finishing'}…*"
             log = ("\n\n<sub>" + " · ".join(trace) + "</sub>") if trace else ""
             yield badge(decision, prob), (f"### Agent answer\n{body}{log}\n\n"
                                           f"### SHAP context passed to the agent\n{bullets}")
@@ -249,7 +252,7 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
 
     with gr.Tab("Dashboard"):
         dash = gr.Markdown()
-        gr.Button("Refresh", size="sm").click(dashboard_md, outputs=dash)
+        gr.Button("Refresh", size="sm").click(dashboard_md, outputs=dash, api_name="dashboard", api_visibility="undocumented")
 
     with gr.Tab("Scorer"):
         gr.Markdown("Fields marked *required* must be filled in: they are present in over 99.5% of "
@@ -307,12 +310,12 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
 
     inputs = [ext1, ext2, ext3, income, credit, annuity, goods, age, emp, fam, kids,
               contract, income_type, education, family, housing, occupation, own_car, own_realty]
-    score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_visibility="private")
+    score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_name="score", api_visibility="undocumented")
     example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
                                                     "age", "emp", "fam", "kids", "contract", "income_type",
                                                     "education", "family", "housing", "occupation", "own_car",
                                                     "own_realty")],
-                      outputs=inputs, api_visibility="private")
+                      outputs=inputs, api_name="example", api_visibility="undocumented")
 
     with gr.Tab("AI Agent"):
         gr.Markdown("The agent uses the applicant entered on the **Scorer** tab. It retrieves "
@@ -325,7 +328,7 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
         agent_decision = gr.HTML()
         agent_md = gr.Markdown()
         ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
-                      concurrency_limit=1, api_visibility="private")
+                      concurrency_limit=1, api_name="ask", api_visibility="undocumented")
 
     demo.load(dashboard_md, outputs=dash)
 

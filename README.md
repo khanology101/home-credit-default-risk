@@ -5,7 +5,7 @@ colorFrom: blue
 colorTo: indigo
 sdk: gradio
 sdk_version: 6.34.0
-python_version: "3.10"
+python_version: "3.12"
 app_file: app.py
 pinned: false
 short_description: Credit risk scoring, SHAP, CPLEX and a LangGraph RAG agent
@@ -114,6 +114,10 @@ in this data at 12%); the model's PD is read as the probability of default over 
 a defaulting loan pays nothing and recovers 40% of its principal at month 12 (60% loss given
 default); at least 20 loans; PD above 35% excluded (the policy's decline band).
 
+**Units (assumption):** the dataset doesn't state currencies or periods. The app treats income as
+*monthly* income and amounts as dataset currency units; this is an assumption, not a fact from the
+data.
+
 ## Fairness and limitations
 This is an **offline fairness audit** of the test set, run once
 (`scripts/retrain_experiment.py`). It is not monitoring: nothing checks the deployed model's
@@ -169,10 +173,11 @@ get_applicant → retrieve_policy (FAISS) → draft_narrative ⇄ guardrails (1 
 ### LLM backends
 | Backend | Where | Models |
 |---|---|---|
-| `llamacpp` | Hugging Face Space (`python app.py`) | Llama 3.2 3B Instruct (Q4_K_M) and nomic-embed-text v1.5, GGUF files downloaded from the Hub and run in-process by llama.cpp |
+| `zerogpu` | Hugging Face Space on ZeroGPU (`python app.py`) | Qwen2.5-7B-Instruct via transformers (bfloat16, ≤ 60 new tokens, draft + at most one retry inside one GPU call, 10 s limit); bge-small-en-v1.5 embeddings on CPU |
+| `llamacpp` | Local, CPU (`LLM_BACKEND=llamacpp uvicorn api.main:app`) | Llama 3.2 3B Instruct GGUF via llama.cpp (`pip install -r requirements-notebooks.txt`) |
 | `ollama` | Local development (`uvicorn api.main:app`) | `llama3.2:1b` and `nomic-embed-text` from a local Ollama server |
 
-Both are open-weights models running on CPU; no API keys are involved.
+All are open-weights models; no API keys are involved. 
 
 ## Run locally
 
@@ -192,10 +197,7 @@ app runs without the dataset. The portfolio view reads `models/portfolio_summary
 holds aggregates only (no applicant IDs or per-loan rows); without it, `/portfolio` returns HTTP
 503 and the dashboards say so.
 
-**Exactly as on the Space** (llama.cpp; downloads the GGUF models on first start):
-```bash
-python app.py                    # http://localhost:7860
-```
+`python app.py` is the Space entry point (ZeroGPU backend; it needs a GPU).
 
 **With Ollama:**
 ```bash
@@ -246,37 +248,18 @@ cd frontend/credit-dashboard && CI=true npx react-scripts test --watchAll=false
 The tests use synthetic applicants only and run without an LLM (`LLM_BACKEND=none`).
 
 ## Deploy to Hugging Face Spaces
-> Being reworked: free accounts can now host Gradio Spaces only on ZeroGPU, so the LLM backend is
-> moving from llama.cpp on CPU to a GPU backend. The steps below describe the CPU version.
+The app runs as a **Gradio Space on ZeroGPU** (free accounts can host up to 2), Python 3.12.
+`app.py` launches the Gradio UI with Gradio itself so ZeroGPU detects the `@spaces.GPU` function;
+the FastAPI routes are for local use only.
 
-The repo runs as a **Gradio Space**: `app.py` serves the Gradio UI and the REST API from one
-FastAPI app on port 7860, with the LLM running in-process via llama.cpp.
-
-1. Create a free account at huggingface.co and an access token with **write** permission
-   (Settings → Access Tokens).
-2. Upload the app (creates the Space if it doesn't exist):
-   ```bash
-   hf auth login
-   python scripts/deploy_space.py <your-username>/<space-name>
-   ```
-   This sends only the files the app needs, not the whole repo (HF rejects the frontend's
-   binary images unless they're stored with Xet).
-3. The build takes a few minutes; on first start the Space downloads the GGUF models
-   (~2.1 GB, from the Hub's own network). Scoring works immediately; the AI agent shows
-   "starting" on the Dashboard until the models are loaded.
-
-Free Spaces sleep when unused, and the next visit waits for a cold start (including the model
-download). Measured on a 2-thread CPU, agent answers take about 30 s with the 3B model
-(up to ~50 s when a draft is retried) or about 10 s with the 1B model; the decision and SHAP
-factors appear immediately either way.
-
-Space **Settings → Variables**:
-| Variable | Default | Purpose |
-|---|---|---|
-| `GGUF_LLM` | `bartowski/Llama-3.2-3B-Instruct-GGUF/Llama-3.2-3B-Instruct-Q4_K_M.gguf` | LLM as `<hub repo>/<file>`; use `bartowski/Llama-3.2-1B-Instruct-GGUF/Llama-3.2-1B-Instruct-Q4_K_M.gguf` for faster, weaker answers |
-| `GGUF_EMBED` | `nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q8_0.gguf` | Embedding model for policy retrieval |
-| `AGENT_MAX_RETRIES` | `1` | Guardrail retries before the deterministic fallback |
-| `LLM_THREADS` | CPUs available to the container | llama.cpp threads |
+```bash
+hf auth login
+python scripts/deploy_space.py <user>/<space> --dry-run   # shows uploads and deletions
+python scripts/deploy_space.py <user>/<space>
+```
+Select ZeroGPU hardware in the Space settings. On first start the Space downloads the model
+(about 15 GB). Each agent answer uses the visitor's daily ZeroGPU quota; when it runs out, or the
+GPU doesn't answer within 10 s, the fixed explanation is shown instead.
 
 ## API Endpoints
 | Endpoint | Method | Description |
@@ -290,7 +273,8 @@ Space **Settings → Variables**:
 | `/portfolio` | GET | Portfolio optimization summary |
 | `/docs` | GET | Interactive API docs |
 
-`/score`, `/explain` and `/ask` take `{"features": {...}}`. The inputs listed as
+`/score`, `/explain` and `/ask` take `{"features": {...}}`. `AMT_INCOME_TOTAL` is treated as
+monthly income (an assumption: the dataset gives no units). The inputs listed as
 `required_inputs` in `models/metrics.json` must be present (HTTP 422 names any that are
 missing); the optional ones may be omitted, `null` or `""`, and are passed to the model as
 missing values. Ratios are always recomputed from the amounts given. Features the model doesn't

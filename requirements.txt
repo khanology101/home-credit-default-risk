@@ -1,5 +1,8 @@
 # Runtime dependencies for the app (API + Gradio UI + agent), as installed on the Hugging Face Space.
 # Notebook / training extras: requirements-notebooks.txt
+# Direct dependencies are pinned to the versions tested on Python 3.12 (and 3.10). Gradio's own
+# dependencies (starlette, httpx, ...) are left for Gradio to resolve. Full reference snapshot of
+# the tested 3.12 environment: reference/pip-freeze-py312.txt (not for installing).
 fastapi==0.162.5
 uvicorn==0.30.1
 pydantic==2.13.5
@@ -7,6 +10,8 @@ gradio==6.34.0
 numpy==1.26.4
 pandas==2.2.2
 scikit-learn==1.5.0
+scipy==1.17.1; python_version >= "3.11"   # tested on 3.12; no 3.10 wheels
+scipy==1.13.0; python_version < "3.11"    # local 3.10 environment
 xgboost==2.0.3
 shap==0.45.1
 plotly==5.22.0
@@ -17,6 +22,8 @@ langchain-ollama==1.1.0
 langgraph==1.2.11
 faiss-cpu==1.15.0
 huggingface_hub==2.8.0
-# In-process LLM for the Hugging Face Space; prebuilt CPU wheels come from this index
---extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
-llama-cpp-python==0.3.36  # newer wheels need AVX-512 on Windows; 0.3.36 is AVX2-only on Windows and Linux
+# ZeroGPU LLM backend (the Space): Qwen2.5 via transformers, embeddings on CPU.
+# "spaces" is preinstalled on ZeroGPU and deliberately not pinned.
+torch==2.9.1; python_version >= "3.11"
+transformers==5.27.1; python_version >= "3.11"
+sentence-transformers==6.3.0; python_version >= "3.11"

@@ -1,6 +1,5 @@
 # Everything needed to run the notebooks and scripts/build_artifacts.py locally.
 -r requirements.txt
-scipy==1.13.0
 matplotlib==3.9.0
 seaborn==0.13.2
 lightgbm==4.3.0
@@ -14,3 +13,6 @@ joblib==1.4.2
 python-dotenv==1.0.1
 PyYAML==6.0.1
 pytest==8.3.4
+# Optional local CPU LLM backend (LLM_BACKEND=llamacpp); not used on the Space
+--extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cpu
+llama-cpp-python==0.3.36

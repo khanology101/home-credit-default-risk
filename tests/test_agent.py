@@ -109,7 +109,7 @@ FACTS = {"raising": [], "lowering": [], "actionable": ["higher Loan Term (Months
      "advises a factor that isn't actionable (increasing Credit Bureau Score)"),
     ("The applicant should reduce their Loan Term.", "MANUAL REVIEW", "gives advice that contradicts the model (reduce Loan Term)"),
     ("To lower the risk, increase their minimum monthly income.", "MANUAL REVIEW",
-     "advises a change the model doesn't support (increase their minimum monthly income)"),
+     "advises a factor that isn't actionable (increase monthly income)"),
     ("The risk level of this applicant is high.", "MANUAL REVIEW", "names the wrong risk level"),
     ("The application was approved.", "AUTO-APPROVE", "states the decision"),
     ("Its default probability is 4%.", "AUTO-APPROVE", "quotes a number"),
