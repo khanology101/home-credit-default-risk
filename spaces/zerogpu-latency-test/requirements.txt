@@ -1,0 +1,4 @@
+# Gradio itself comes from the Space SDK (sdk_version in README.md).
+# "spaces" is preinstalled on ZeroGPU and deliberately not pinned.
+torch==2.9.1
+transformers==5.27.1
