@@ -5,7 +5,7 @@
 # the tested 3.12 environment: reference/pip-freeze-py312.txt (not for installing).
 fastapi==0.162.5
 uvicorn==0.30.1
-pydantic==2.13.5
+pydantic==2.12.5  # gradio[mcp] (installed by the Space) needs 2.11.10-2.12.5
 gradio==6.34.0
 numpy==1.26.4
 pandas==2.2.2
