@@ -185,6 +185,8 @@ def test_live_descriptive_drafts_pass_for_approved(core, text):
     ("The application is strong with low overall risk. To further improve approval odds, consider increasing the "
      "Goods Price, shortening the Loan Term (Months), and reducing the Loan Amount.", "advises an applicant who needs no changes"),
     ("This applicant is eligible for manual review as their overall risk level is low.", "states the decision"),
+    ("The applicant has a low overall risk level but can improve their approval odds by reducing the loan term, "
+     "increasing the goods price, and ensuring favorable credit bureau scores.", "advises an applicant who needs no changes"),
     ("The factors weighing most heavily are Goods Price and the external credit bureau scores (EXT_SOURCE_1/2/3).",
      "quotes a number"),
     ("The risk level of this applicant is high.", "names the wrong risk level"),

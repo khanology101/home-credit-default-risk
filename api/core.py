@@ -748,7 +748,8 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
     if decision == "AUTO-APPROVE":
         # Descriptive wording ("factors that lower the risk") is fine; advice is not
         if re.search(r"\b(should|consider\w*|could|recommend\w*|suggest\w*|focus\s+on|to\s+(?:further\s+)?improve|"
-                     r"would\s+(?:help|benefit|improve|lower|reduce|raise|increase))\b", text, re.IGNORECASE):
+                     r"would\s+(?:help|benefit|improve|lower|reduce|raise|increase)|can\s+(?:further\s+)?improve|"
+                     rf"by\s+(?:{_UP}|{_DOWN}))\b", text, re.IGNORECASE):
             return "advises an applicant who needs no changes"
         return None
     # Every piece of advice must match a model-verified direction for an actionable factor
