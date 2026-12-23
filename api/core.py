@@ -449,6 +449,8 @@ if LLM_BACKEND == "zerogpu":
 
 if LLM_BACKEND == "none":  # scoring only (scripts, tests): no LLM, the agent uses its fallback text
     agent_status = "disabled (LLM_BACKEND=none)"
+elif LLM_BACKEND == "zerogpu":
+    init_agent()  # main thread: ZeroGPU's torch patches are thread-local to the importing thread
 else:
     threading.Thread(target=init_agent, daemon=True).start()
 
