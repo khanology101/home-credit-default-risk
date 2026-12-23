@@ -54,3 +54,4 @@ class ZeroGPULLM:
 
     def draft_with_retry(self, *args):
         return draft_with_retry(*args)
+

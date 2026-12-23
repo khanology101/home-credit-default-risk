@@ -173,7 +173,7 @@ get_applicant → retrieve_policy (FAISS) → draft_narrative ⇄ guardrails (1 
 ### LLM backends
 | Backend | Where | Models |
 |---|---|---|
-| `zerogpu` | Hugging Face Space on ZeroGPU (`python app.py`) | Qwen2.5-7B-Instruct via transformers (bfloat16, ≤ 60 new tokens, draft + at most one retry inside one GPU call, 10 s limit); bge-small-en-v1.5 embeddings on CPU |
+| `zerogpu` | Hugging Face Space on ZeroGPU (`python app.py`) | Qwen2.5-7B-Instruct via transformers (bfloat16, ≤ 60 new tokens, draft + at most one retry inside one GPU call, 10 s limit); bge-small-en-v1.5 embeddings on CPU via fastembed (ONNX) |
 | `llamacpp` | Local, CPU (`LLM_BACKEND=llamacpp uvicorn api.main:app`) | Llama 3.2 3B Instruct GGUF via llama.cpp (`pip install -r requirements-notebooks.txt`) |
 | `ollama` | Local development (`uvicorn api.main:app`) | `llama3.2:1b` and `nomic-embed-text` from a local Ollama server |
 

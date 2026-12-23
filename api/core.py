@@ -42,7 +42,7 @@ OLLAMA_EMBED = os.getenv("OLLAMA_EMBED", "nomic-embed-text")
 # "<hub repo>/<file>" of GGUF models downloaded from the Hugging Face Hub
 GGUF_LLM = os.getenv("GGUF_LLM", "bartowski/Llama-3.2-3B-Instruct-GGUF/Llama-3.2-3B-Instruct-Q4_K_M.gguf")
 GGUF_EMBED = os.getenv("GGUF_EMBED", "nomic-ai/nomic-embed-text-v1.5-GGUF/nomic-embed-text-v1.5.Q8_0.gguf")
-# zerogpu backend: embeddings on CPU with sentence-transformers (no remote code); bge v1.5 wants
+# zerogpu backend: embeddings on CPU with fastembed/ONNX (no torch, no remote code); bge v1.5 wants
 # this instruction on queries and nothing on documents
 EMBED_CPU = os.getenv("EMBED_CPU", "BAAI/bge-small-en-v1.5")
 EMBED_CPU_QUERY_PREFIX = os.getenv("EMBED_CPU_QUERY_PREFIX", "Represent this sentence for searching relevant passages: ")
@@ -380,19 +380,21 @@ def _llamacpp_embeddings(spec: str):
 
 
 def _cpu_embeddings(model_id: str, query_prefix: str = "", doc_prefix: str = ""):
-    """sentence-transformers on CPU. The same object embeds documents (index build) and queries,
-    each with the prefix the model was trained with."""
+    """Embeddings on CPU through ONNX Runtime (fastembed), with no torch in the main process: on
+    ZeroGPU, torch work in the main process (e.g. sentence-transformers) left the forked GPU
+    workers without a GPU. The same object embeds documents and queries, each with its prefix."""
+    from fastembed import TextEmbedding
     from langchain_core.embeddings import Embeddings
-    from sentence_transformers import SentenceTransformer
 
     class CPUEmbeddings(Embeddings):
         def __init__(self):
-            self.model = SentenceTransformer(model_id, device="cpu")
+            self.model = TextEmbedding(model_name=model_id)
             self.lock = threading.Lock()
 
         def _encode(self, texts):
             with self.lock:
-                return self.model.encode(texts, normalize_embeddings=True).tolist()
+                vecs = np.array(list(self.model.embed(list(texts))), dtype=np.float32)
+            return (vecs / np.linalg.norm(vecs, axis=1, keepdims=True)).tolist()
 
         def embed_documents(self, texts):
             return self._encode([doc_prefix + t for t in texts])
@@ -419,7 +421,8 @@ def init_agent() -> None:
             # The LLM itself was loaded at import (module level, as ZeroGPU requires); only the
             # CPU embedding model and the index are built here. No warm-up: it would spend GPU quota.
             agent_status = "starting (building policy index)"
-            retriever = build_retriever(_cpu_embeddings(EMBED_CPU, query_prefix=EMBED_CPU_QUERY_PREFIX))
+            if os.getenv("ZEROGPU_EMBED", "1") != "0":  # "0": no index; the agent gets all policy text
+                retriever = build_retriever(_cpu_embeddings(EMBED_CPU, query_prefix=EMBED_CPU_QUERY_PREFIX))
             llm = _zerogpu.ZeroGPULLM()
             agent_status = "ready"
             print(f"RAG agent ({LLM_BACKEND}): {agent_status}")

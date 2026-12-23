@@ -118,7 +118,7 @@ def test_zerogpu_defaults():
 
 @pytest.mark.skipif(os.getenv("RUN_MODEL_TESTS") != "1", reason="downloads an embedding model; set RUN_MODEL_TESTS=1")
 def test_cpu_embeddings_retrieve_the_right_policy_section(core):
-    pytest.importorskip("sentence_transformers")
+    pytest.importorskip("fastembed")
     emb = core._cpu_embeddings(core.EMBED_CPU, query_prefix=core.EMBED_CPU_QUERY_PREFIX)
     retriever = core.build_retriever(emb)
     hits = retriever.invoke("What is the maximum loan term for the portfolio?")

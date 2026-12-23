@@ -23,8 +23,8 @@ langchain-ollama==1.1.0
 langgraph==1.2.11
 faiss-cpu==1.15.0
 huggingface_hub==2.8.0
-# ZeroGPU LLM backend (the Space): Qwen2.5 via transformers, embeddings on CPU.
+# ZeroGPU LLM backend (the Space): Qwen2.5 via transformers; embeddings on CPU via fastembed.
 # "spaces" is preinstalled on ZeroGPU and deliberately not pinned.
 torch==2.9.1; python_version >= "3.11"
 transformers==5.27.1; python_version >= "3.11"
-sentence-transformers==6.3.0; python_version >= "3.11"
+fastembed==0.10.0; python_version >= "3.11"  # CPU embeddings via ONNX: no torch in the main process
