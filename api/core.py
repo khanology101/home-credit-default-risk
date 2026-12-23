@@ -294,7 +294,7 @@ POLICY_DOCS = [
     CREDIT POLICY — SECTION 2: RISK SCORING
 """ + "\n".join(f"    - {lvl.capitalize()} risk: {band_range(lo, hi)} → {action}"
                   for _, lvl, lo, hi, action in BANDS) + """
-    External credit bureau scores (EXT_SOURCE_1/2/3) are primary inputs.
+    External credit bureau scores are the main inputs.
     """, metadata={"section": "risk_scoring"}),
     Document(page_content="""
     CREDIT POLICY — SECTION 3: LOAN PARAMETERS (PORTFOLIO SELECTION)
@@ -728,7 +728,8 @@ _STEM_RE = re.compile("|".join(re.escape(s) for s in sorted({_stem(l) for l in S
 
 def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
     """Return the name of the first guardrail the text breaks, or None if it passes."""
-    if re.search(r"\b(declin\w*|reject\w*|denied|approved)\b", text, re.IGNORECASE):
+    if re.search(r"\b(declin\w*|reject\w*|denied|approved|auto-?approv\w*|(manual|senior)\s+(underwriter\s+)?review)\b",
+                 text, re.IGNORECASE):
         return "states the decision"
     if not text.rstrip().endswith((".", "!", "?")):  # e.g. generation stopped by the time or token limit
         return "is cut off mid-sentence"
@@ -738,14 +739,16 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
         return "quotes a number"
     # A level word attached to "risk": "high risk", "high-risk", "risk level ... is high"
     stated = re.findall(r"\b(low|moderate|medium|elevated|high)(?=[\s-]+(?:overall\s+)?risk\b)", text, re.IGNORECASE)
-    stated += re.findall(r"\brisk(?:\s+level)?\b[^.\n]{0,40}?\b(?:is|as|of)\s+(?:\w+\s+){0,2}?"
+    stated += re.findall(r"\brisk(?:\s+level)?\b[^.\n]{0,40}?\b(?:is|was)\s+(?:\w+\s+){0,2}?"
                          r"(low|moderate|medium|elevated|high)\b", text, re.IGNORECASE)
     if {s.lower().replace("medium", "moderate") for s in stated} - {RISK_LEVEL[decision]}:
         return "names the wrong risk level"
     if re.search(PROTECTED_WORDS, unlabelled, re.IGNORECASE):
         return "cites a protected attribute"
     if decision == "AUTO-APPROVE":
-        if re.search(rf"\b({_UP}|{_DOWN}|should|consider)\b", text, re.IGNORECASE):
+        # Descriptive wording ("factors that lower the risk") is fine; advice is not
+        if re.search(r"\b(should|consider\w*|could|recommend\w*|suggest\w*|focus\s+on|to\s+(?:further\s+)?improve|"
+                     r"would\s+(?:help|benefit|improve|lower|reduce|raise|increase))\b", text, re.IGNORECASE):
             return "advises an applicant who needs no changes"
         return None
     # Every piece of advice must match a model-verified direction for an actionable factor

@@ -163,3 +163,35 @@ def test_blank_inputs_are_marked_not_provided(core, applicant):
     for f in core.OPTIONAL_INPUTS:
         if core.label(f) in blob:
             assert f"{core.label(f)} (not provided)" in blob
+
+
+# ------------------------------------------------------------------ drafts from the live ZeroGPU Space
+LIVE_FACTS = {"actionable": []}
+
+
+@pytest.mark.parametrize("text", [
+    "The risk level is low because the overall risk level is low, and factors like Credit Bureau Score 2 and "
+    "Credit Bureau Score 3 lower the risk.",
+    "This application is strong because it has a low overall risk level and factors that lower risk, such as "
+    "Credit Bureau Score 2 and Credit Bureau Score 3. The loan term is within acceptable limits.",
+    "The application is strong with low overall risk and improved by Credit Bureau Scores 2 and 3. External credit "
+    "bureau scores are primary inputs.",
+])
+def test_live_descriptive_drafts_pass_for_approved(core, text):
+    assert core.guardrail_violation(text, "AUTO-APPROVE", LIVE_FACTS) is None
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("The application is strong with low overall risk. To further improve approval odds, consider increasing the "
+     "Goods Price, shortening the Loan Term (Months), and reducing the Loan Amount.", "advises an applicant who needs no changes"),
+    ("This applicant is eligible for manual review as their overall risk level is low.", "states the decision"),
+    ("The factors weighing most heavily are Goods Price and the external credit bureau scores (EXT_SOURCE_1/2/3).",
+     "quotes a number"),
+    ("The risk level of this applicant is high.", "names the wrong risk level"),
+])
+def test_live_bad_drafts_still_rejected(core, text, reason):
+    assert core.guardrail_violation(text, "AUTO-APPROVE", LIVE_FACTS) == reason
+
+
+def test_policy_has_no_raw_feature_names(core):
+    assert not any("EXT_SOURCE" in d.page_content for d in core.POLICY_DOCS)
