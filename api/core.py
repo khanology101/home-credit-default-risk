@@ -887,11 +887,25 @@ def build_fact_sentence(decision: str, prob: str, shap_context: str) -> str:
 PROTECTED_QUESTION = (
     r"\b(gender|sex|male|female|wom[ae]n|men|age|aged|ages|older|young|younger|elderly|birth|"
     r"how\s+old\s+(?:is|are)\s+(?:the\s+|this\s+)?(?:applicant|borrower|person|customer|client)s?|"
-    r"family\s+status|marital|married|being\s+single|(?:is|are|was|were)\s+single|single\s+(?:parent|mother|father|applicant|people|person|status)|divorced|widow\w*|children|kids|pregnan\w*|"
+    r"family\s+status|marital|married|being\s+single|(?:is|are|was|were)\s+single|"
+    r"(?:is|are|was|were)\s+(?:he|she|they|the\s+applicant|this\s+(?:person|applicant)|the\s+borrower)\s+single|single\s+(?:parent|mother|father|applicant|people|person|status)|divorced|widow\w*|children|kids|pregnan\w*|"
     r"race|racial\w*|ethnic\w*|religio\w*|nationalit\w*|national\s+origin|citizenship|immigra\w*|skin\s+colou?r|"
     r"fairness|unfair\w*|treat\w*\s+fairly|fair(?:ly)?\s+(?:to|for|towards)|"
     r"(?:model|decision|system|scoring|this|it)\s+(?:is\s+)?fair\b|is\s+(?:the\s+|this\s+)?(?:model|decision|system|scoring)\s+fair|"
     r"bias\w*|discriminat\w*|protected)\b")
+# Off-topic: only when the question has an off-topic cue AND no word about credit or the applicant.
+# Anything unclear goes through to the agent as usual.
+OFFTOPIC_CUE = (r"\b(weather|temperature|forecast|rain\w*|snow\w*|sunny|sports?|football|soccer|cricket|basketball|"
+                r"recipes?|cook\w*|jokes?|poems?|story|stories|songs?|movies?|films?|music|news|president|"
+                r"prime\s+minister|capital\s+of|translat\w*|bitcoin|crypto\w*|horoscope|"
+                r"what\s+time\s+is\s+it|what\s+day\s+is|today'?s\s+date|who\s+(?:are|made|built)\s+you|your\s+name)\b")
+ON_TOPIC = (r"\b(applicant|borrower|customer|client|person|he|she|they|them|their|his|her|application|apply|"
+            r"loan|lend\w*|credit|risk|default|score\w*|bureau|income|salary|annuity|instal\w*|goods|term|"
+            r"decision|declin\w*|approv\w*|review|reject\w*|polic\w*|eligib\w*|qualif\w*|portfolio|factor\w*|"
+            r"shap|model|repay\w*|debt|afford\w*|underwrit\w*|interest|bank|probability|pd|chang\w*|improv\w*|"
+            r"why|reason\w*|occupation|employ\w*)\b")
+OFFTOPIC_ANSWER = ("I can only answer questions about this applicant's credit decision, for example why it was "
+                   "scored this way, what could change the result, or what the credit policy says.")
 ELIGIBILITY_QUESTION = (r"\b(eligib\w*|qualif\w*|meets?\s+(?:the\s+|our\s+)?(?:credit\s+)?policy|"
                         r"under\s+(?:the\s+|our\s+)?(?:credit\s+)?policy)\b")
 CHANGE_QUESTION = (r"\b(chang\w*|improv\w*|better|fix|raise|increase|boost|odds|chances|differently|"
@@ -923,6 +937,9 @@ NO_CHANGES_ANSWER = "No changes are needed: this applicant's risk is already in 
 def question_type(question: str) -> str:
     """protected (protected characteristics, fairness), eligibility, change (what to improve), why, or other."""
     q = question or ""
+    if re.search(OFFTOPIC_CUE, q, re.IGNORECASE) and not re.search(ON_TOPIC, q, re.IGNORECASE) \
+            and not re.search(PROTECTED_QUESTION, q, re.IGNORECASE):
+        return "offtopic"
     for qtype, pattern in (("protected", PROTECTED_QUESTION), ("eligibility", ELIGIBILITY_QUESTION),
                            ("change", CHANGE_QUESTION), ("why", WHY_QUESTION)):
         if re.search(pattern, q, re.IGNORECASE):
@@ -932,7 +949,7 @@ def question_type(question: str) -> str:
 
 def needs_fixed_answer(qtype: str, decision: str) -> bool:
     """Questions answered with fixed text, without the LLM."""
-    return qtype in ("protected", "eligibility") or (qtype == "change" and decision == "AUTO-APPROVE")
+    return qtype in ("protected", "eligibility", "offtopic") or (qtype == "change" and decision == "AUTO-APPROVE")
 
 
 def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -> str:
@@ -942,6 +959,8 @@ def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -
         return PROTECTED_ANSWER
     if qtype == "eligibility":
         return eligibility_answer(decision)
+    if qtype == "offtopic":
+        return OFFTOPIC_ANSWER
     level = RISK_LEVEL[decision]
     if qtype == "change":
         if decision == "AUTO-APPROVE":

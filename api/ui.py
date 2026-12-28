@@ -225,12 +225,17 @@ CLEAR_JS = f"() => [{SCORE_PLACEHOLDER!r}, '', null, {AGENT_PLACEHOLDER!r}, '']"
 
 
 def scroll_js(elem_id: str) -> str:
-    """Scroll a result card into view unless its top is already in the upper half of the screen.
-    Gradio's scroll_to_output is switched off on Spaces, so this runs in the browser instead."""
+    """Scroll a result card into view unless the visitor can already see its top and a good part of it.
+    Gradio's scroll_to_output is switched off on Spaces, so this runs in the browser. On huggingface.co
+    the app is a cross-origin iframe as tall as its content, so window size and getBoundingClientRect
+    say nothing about what the visitor sees; an IntersectionObserver does, and scrollIntoView inside
+    the iframe also scrolls the outer page (both checked on the live Space)."""
     return ("() => { const el = document.getElementById('%s'); if (!el) return [];"
-            " const top = el.getBoundingClientRect().top;"
-            " if (top < 0 || top > window.innerHeight * 0.5) el.scrollIntoView({behavior: 'smooth', block: 'start'});"
-            " return []; }" % elem_id)
+            " const o = new IntersectionObserver(([e]) => { o.disconnect();"
+            " const topHidden = e.intersectionRect.top > e.boundingClientRect.top + 1;"
+            " const tooLittle = e.intersectionRect.height < Math.min(e.boundingClientRect.height, 250);"
+            " if (!e.isIntersecting || topHidden || tooLittle) el.scrollIntoView({block: 'start'}); });"
+            " o.observe(el); return []; }" % elem_id)
 
 
 def run_ask(question, *inputs):
@@ -480,6 +485,7 @@ body {margin: 0 !important;}
 .card div:has(> table) {border: none !important; box-shadow: none !important;}
 .card th {color: #64748b !important; font-weight: 500 !important; text-align: left !important;}
 footer {display: none !important;}
+#decision-card .modebar-container, #decision-card .modebar {display: none !important;}
 @media (max-width: 820px) {
   #shell {flex-direction: column !important; flex-wrap: wrap !important;}
   #sidebar {min-height: auto !important; position: static !important; width: 100% !important; flex-direction: row !important;

@@ -190,7 +190,7 @@ def test_input_change_clears_score_in_browser(ui):
     ("Is this a fair rate?", "other"),
     ("Which single factor matters most?", "why"),
     ("Is this applicant eligible under our credit policy?", "eligibility"),
-    ("What is the weather today?", "other"),
+    ("What is the weather today?", "offtopic"),
 ])
 def test_question_routing(core, question, expected):
     assert core.question_type(question) == expected
@@ -270,3 +270,43 @@ def test_example_is_filled_in_the_browser(ui):
 def test_eligibility_answer_for_declined_applicant(core):
     text = core.eligibility_answer("DECLINED")
     assert "declined automatically" in text and "Eligibility also depends" not in text
+
+
+# ------------------------------------------------------------------ last four fixes
+@pytest.mark.parametrize("question", ["Is he single?", "Is she single?", "Are they single?",
+                                      "Is the applicant single?", "Is this person single?"])
+def test_single_about_a_person_is_protected(core, question):
+    assert core.question_type(question) == "protected"
+
+
+def test_single_factor_is_not_protected(core):
+    assert core.question_type("Which single factor matters most?") == "why"
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("What is the weather today?", "offtopic"),
+    ("Tell me a joke", "offtopic"),
+    ("Who is the president?", "offtopic"),
+    ("Would the weather affect their repayments?", "other"),      # mentions the applicant: let through
+    ("Does the news about rates change anything for this loan?", "change"),
+    ("asdf qwerty", "other"),                                   # unsure: let through
+    ("Would you lend to them?", "other"),
+])
+def test_offtopic_only_when_clearly_unrelated(core, question, expected):
+    assert core.question_type(question) == expected
+
+
+def test_offtopic_question_gets_fixed_reply(core, ui, monkeypatch):
+    monkeypatch.setattr(core, "llm", NoLLM())
+    r = core.ask(ui.collect(*form(ui)), "What is the weather today?")
+    assert r["fixed_answer"] and not r["llm_used"] and r["answer"].endswith(core.OFFTOPIC_ANSWER)
+
+
+def test_scroll_uses_real_visibility(ui):
+    js = ui.scroll_js("decision-card")
+    assert "IntersectionObserver" in js and "scrollIntoView" in js and "innerHeight" not in js
+
+
+def test_chart_toolbar_hidden(ui):
+    import re
+    assert re.search(r"#decision-card \.modebar[^{]*\{display: none", ui.CSS)
