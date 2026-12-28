@@ -910,10 +910,13 @@ def eligibility_answer(decision: str) -> str:
     """Fixed answer to "is this applicant eligible under our credit policy?": the policy's rule for the
     applicant's risk band, plus the checks the policy leaves to an underwriter."""
     _, level, lo, hi, action = next(b for b in BANDS if b[0] == decision)
-    return (f"Under the policy's risk scoring this applicant is in the {level}-risk band ({band_range(lo, hi)}), "
-            f"and the policy's rule for that band is: {action}. Eligibility also depends on checks this system "
-            "leaves to an underwriter: age eligibility, employment history, other debts, past defaults or "
-            "bankruptcies, loan amount and loan-to-value limits, and affordability.")
+    band = (f"Under the policy's risk scoring this applicant is in the {level}-risk band ({band_range(lo, hi)}), "
+            f"and the policy's rule for that band is: {action}.")
+    if decision == BANDS[-1][0]:
+        return band + " The underwriter checks in the policy apply only to applications outside this band."
+    return band + (" Eligibility also depends on checks this system leaves to an underwriter: age eligibility, "
+                   "employment history, other debts, past defaults or bankruptcies, loan amount and "
+                   "loan-to-value limits, and affordability.")
 NO_CHANGES_ANSWER = "No changes are needed: this applicant's risk is already in the lowest band."
 
 

@@ -265,3 +265,8 @@ def test_example_is_filled_in_the_browser(ui):
     assert not dep["backend_fn"] and dep["js"] == ui.EXAMPLE_JS
     values = json.loads(ui.EXAMPLE_JS.split("=>", 1)[1])
     assert ui.collect(*values) == ui.collect(*[ui.EXAMPLE[k] for k in KEYS])
+
+
+def test_eligibility_answer_for_declined_applicant(core):
+    text = core.eligibility_answer("DECLINED")
+    assert "declined automatically" in text and "Eligibility also depends" not in text
