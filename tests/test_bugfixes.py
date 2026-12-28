@@ -256,3 +256,12 @@ def test_number_parsing_rejects_ambiguous_input(ui, value, message):
 def test_chart_title_fits(ui, core):
     fig = ui.shap_chart(core.explain(ui.collect(*form(ui)))["top_factors"])
     assert "<br>" in fig.layout.title.text
+
+
+# "Load example applicant" fills the form in the browser (no server round trip to race with Score)
+def test_example_is_filled_in_the_browser(ui):
+    import json
+    dep = next(d for d in _deps(ui) if [ui.example_btn._id, "click"] in [list(t) for t in d["targets"]])
+    assert not dep["backend_fn"] and dep["js"] == ui.EXAMPLE_JS
+    values = json.loads(ui.EXAMPLE_JS.split("=>", 1)[1])
+    assert ui.collect(*values) == ui.collect(*[ui.EXAMPLE[k] for k in KEYS])

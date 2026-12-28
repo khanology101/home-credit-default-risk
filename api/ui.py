@@ -1,5 +1,6 @@
 """Gradio UI: Dashboard, Scorer and AI Agent tabs. Calls api/core.py directly."""
 import html
+import json
 import math
 import re
 
@@ -41,6 +42,12 @@ EXAMPLE = dict(ext1=None, ext2=0.62, ext3=0.55, income=180000, credit=500000, an
                age=None, emp=6, fam=None, kids=None, contract="Cash loans", income_type="Working",
                education="Secondary / secondary special", family=NOT_PROVIDED, housing="House / apartment",
                occupation="Laborers", own_car="No", own_realty="Yes")
+
+
+EXAMPLE_KEYS = ["ext1", "ext2", "ext3", "income", "credit", "annuity", "goods", "age", "emp", "fam", "kids",
+                "contract", "income_type", "education", "family", "housing", "occupation", "own_car", "own_realty"]
+EXAMPLE_JS = "() => " + json.dumps(["" if EXAMPLE[k] is None else (str(EXAMPLE[k]) if isinstance(EXAMPLE[k], (int, float))
+                                     else EXAMPLE[k]) for k in EXAMPLE_KEYS])
 
 
 def num(label: str, info: str | None = None, visible: bool = True) -> gr.Textbox:
@@ -615,11 +622,8 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
     for field in inputs:
         field.change(None, outputs=[decision_html, details_md, shap_plot, agent_decision, agent_md],
                      js=CLEAR_JS, show_progress="hidden")
-    example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
-                                                    "age", "emp", "fam", "kids", "contract", "income_type",
-                                                    "education", "family", "housing", "occupation", "own_car",
-                                                    "own_realty")],
-                      outputs=inputs, api_name="example", api_visibility="undocumented")
+    # Filled in the browser, so Score right after it never runs on a half-filled form
+    example_btn.click(None, outputs=inputs, js=EXAMPLE_JS)
     for b, q in zip(qbtns, SAMPLE_QUESTIONS):
         b.click(lambda q=q: q, outputs=question, show_progress="hidden", queue=False)
     ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
