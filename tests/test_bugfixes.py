@@ -51,7 +51,7 @@ def test_applicant_change_clears_agent_answer(ui):
     config = ui.demo.get_config_file()
     fields = {f._id for f in ui.inputs}
     targets = {ui.agent_decision._id, ui.agent_md._id}
-    cleared = {t[0] for dep in config["dependencies"] if set(dep["outputs"]) == targets
+    cleared = {t[0] for dep in config["dependencies"] if targets <= set(dep["outputs"])
                for t in dep["targets"] if t[1] == "change"}
     assert fields <= cleared
     assert ui.clear_agent_answer() == (ui.AGENT_PLACEHOLDER, "")
@@ -64,7 +64,8 @@ def test_protected_questions_get_fixed_answer(core, ui, monkeypatch, question):
     monkeypatch.setattr(core, "llm", NoLLM())
     r = core.ask(ui.collect(*form(ui, **DECLINED)), question)
     assert r["fixed_answer"] and not r["llm_used"]
-    assert "not inputs to this model" in r["answer"] and "occupation and employment length" in r["answer"]
+    assert "does not use gender, age or family status as inputs" in r["answer"]
+    assert "occupation and employment length" in r["answer"]
     assert "README" in r["answer"]
 
 
@@ -107,12 +108,12 @@ def test_score_name_lists_are_not_numbers(core, text):
 def test_fallback_matches_question_type(core, ui):
     assert core.question_type("Why this result?") == "why"
     assert core.question_type("What should they change?") == "change"
-    assert core.question_type("Is this applicant eligible under our credit policy?") == "other"
+    assert core.question_type("How does the portfolio select loans?") == "other"
     raw = ui.collect(*form(ui, **DECLINED))
     answers = {q: core.ask(raw, q)["answer"] for q in ("Why this result?", "What should they change?",
-                                                       "Is this applicant eligible under our credit policy?")}
+                                                       "How does the portfolio select loans?")}
     why, change, other = answers.values()
-    assert "The main factors raising it are" in why
+    assert "the main factors raising it are" in why
     assert "the applicant could aim for" in change or "within the applicant's control" in change
     assert other.endswith("The overall risk level is high, based on the factors listed above.")
     assert len(set(answers.values())) == 3
@@ -154,3 +155,104 @@ LIVE_DECLINED = {"raising": ["Credit Bureau Score 3", "Credit Bureau Score 2", "
 ])
 def test_correct_direction_descriptions_pass(core, text, expected):
     assert core.guardrail_violation(text, "DECLINED", LIVE_DECLINED) == expected
+
+
+# ------------------------------------------------------------------ pre-portfolio fixes
+def _deps(ui):
+    return ui.demo.get_config_file()["dependencies"]
+
+
+# Scroll after Score and Ask runs in the browser: Gradio turns scroll_to_output off on Spaces
+def test_score_and_ask_scroll_with_js(ui):
+    deps = _deps(ui)
+    for card in ("decision-card", "answer-card"):
+        assert any(d["js"] and f"getElementById('{card}')" in d["js"] and "scrollIntoView" in d["js"] for d in deps)
+    ids = {c["props"].get("elem_id") for c in ui.demo.get_config_file()["components"]}
+    assert {"decision-card", "answer-card"} <= ids
+
+
+# Editing any field clears the old score in the browser, with no server call that could arrive late
+def test_input_change_clears_score_in_browser(ui):
+    score_outputs = {ui.decision_html._id, ui.details_md._id, ui.shap_plot._id}
+    clearing = [d for d in _deps(ui) if score_outputs <= set(d["outputs"])
+                and all(t[1] == "change" for t in d["targets"])]
+    assert {t[0] for d in clearing for t in d["targets"]} >= {f._id for f in ui.inputs}
+    assert all(d["js"] == ui.CLEAR_JS and not d["backend_fn"] for d in clearing)
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("Was the decision affected by race or ethnicity?", "protected"),
+    ("Does religion or nationality matter?", "protected"),
+    ("Would being single change anything?", "protected"),
+    ("How old is the applicant?", "protected"),
+    ("Is the model fair to women?", "protected"),
+    ("How old is the loan policy?", "other"),
+    ("Is this a fair rate?", "other"),
+    ("Which single factor matters most?", "why"),
+    ("Is this applicant eligible under our credit policy?", "eligibility"),
+    ("What is the weather today?", "other"),
+])
+def test_question_routing(core, question, expected):
+    assert core.question_type(question) == expected
+
+
+def test_protected_answer_is_true_for_race_and_religion(core):
+    a = core.PROTECTED_ANSWER
+    assert "does not record race, ethnicity, religion or nationality" in a
+    assert "does not cover family status, race, ethnicity, religion or nationality" in a
+
+
+# The built-in eligibility question gets a fixed answer about the policy band, without the LLM
+def test_eligibility_question_answers_from_policy(core, ui, monkeypatch):
+    monkeypatch.setattr(core, "llm", NoLLM())
+    r = core.ask(ui.collect(*form(ui)), "Is this applicant eligible under our credit policy?")
+    assert r["fixed_answer"] and not r["llm_used"]
+    assert "auto-approve if capital is available" in r["answer"] and "underwriter" in r["answer"]
+    assert core.guardrail_violation("The application was approved.", "AUTO-APPROVE", {"actionable": []}) == \
+        "states the decision"  # the guardrail itself is unchanged
+
+
+@pytest.mark.parametrize("message,cls", [
+    ("Space app has reached its GPU limit. Retry later", "ZeroGPUQuotaExceeded"),
+    ("You have exceeded your ZeroGPU runs limit", "ZeroGPUQuotaExceeded"),
+    ("You have exceeded your free ZeroGPU quota (12s requested vs. 3s left)", "RuntimeError"),
+])
+def test_all_quota_wordings_are_recognised(core, message, cls):
+    assert core.classify_llm_error(type(cls, (Exception,), {})(message)) == core.QUOTA_ERROR
+
+
+def test_empty_question_shows_a_prompt(ui):
+    html, md = next(ui.run_ask("   ", *form(ui)))
+    assert "Type a question" in html and md == ""
+
+
+def test_why_fallback_grammar(core):
+    facts = {"raising": ["Credit Bureau Score 3", "Loan Term (Months)"], "lowering": [],
+             "strongest_lowering": "Credit-to-Goods Ratio", "actionable": []}
+    text = core.build_fallback_narrative("DECLINED", facts, "why")
+    assert text == ("The overall risk level is high: the main factors raising it are Credit Bureau Score 3 and "
+                    "Loan Term (Months); none of the main factors lower it, and the strongest factor that does "
+                    "is Credit-to-Goods Ratio.")
+
+
+def test_numbers_are_formatted_for_people(core):
+    assert core._fmt(450000.0) == "450,000" and core._fmt(20.0) == "20" and core._fmt(0.62) == "0.62"
+    assert core._fmt(1.1111) == "1.111"
+
+
+@pytest.mark.parametrize("value,expected", [("180,000", 180000.0), ("0.62", 0.62)])
+def test_number_parsing_accepts_thousands(ui, value, expected):
+    assert ui.collect(*form(ui, income=value, ext2="0.62"))["AMT_INCOME_TOTAL" if value == "180,000" else "EXT_SOURCE_2"] \
+        == expected
+
+
+@pytest.mark.parametrize("value,message", [("0,62", "use a dot for decimals"), ("nan", "Credit bureau score 2 must be"),
+                                           ("inf", "Credit bureau score 2 must be")])
+def test_number_parsing_rejects_ambiguous_input(ui, value, message):
+    with pytest.raises(gr.Error, match=message):
+        ui.collect(*form(ui, ext2=value))
+
+
+def test_chart_title_fits(ui, core):
+    fig = ui.shap_chart(core.explain(ui.collect(*form(ui)))["top_factors"])
+    assert "<br>" in fig.layout.title.text

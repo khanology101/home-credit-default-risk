@@ -105,7 +105,7 @@ def test_events_reach_the_stream(core, applicant, gpu):
 
 def test_retrieved_policy_stays_in_the_prompt(core, applicant, gpu):
     fake = gpu(outputs=[GOOD])
-    core.ask(applicant, "Is the applicant eligible under our credit policy?")
+    core.ask(applicant, "What does the credit policy say about this applicant?")
     assert "RETRIEVED POLICY" in fake.args[0] and "CREDIT POLICY" in fake.args[0]
 
 

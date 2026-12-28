@@ -24,8 +24,9 @@ End-to-end ML system for credit risk scoring, portfolio optimization, and agenti
 - **Modeling**: Logistic Regression (baseline) + XGBoost (champion)
 - **Explainability**: SHAP global + per-applicant
 - **Optimization**: IBM CPLEX / docplex portfolio allocation
-- **Agentic AI**: LangGraph + Llama 3.2 (llama.cpp or Ollama) + FAISS RAG over nomic-embed-text,
-  with guardrails and self-correction
+- **Agentic AI**: LangGraph + FAISS RAG, with guardrails and self-correction
+  - *Deployed (Hugging Face Space, ZeroGPU)*: Qwen2.5-7B-Instruct, embeddings from bge-small-en-v1.5
+  - *Local*: Llama 3.2 through llama.cpp or Ollama, embeddings from nomic-embed-text
 - **API**: FastAPI
 - **UI**: Gradio (deployed), React + Tailwind CSS (local dev)
 

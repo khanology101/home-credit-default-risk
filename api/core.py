@@ -630,7 +630,9 @@ def _fmt(v, feature: str | None = None) -> str:
         names = [k for k, code in CATEGORIES[feature].items() if float(code) == float(v)]
         if names:
             return {"Y": "Yes", "N": "No"}.get(names[0], names[0])
-    return f"{v:.3f}"
+    if abs(v) >= 100:
+        return f"{v:,.0f}"                      # 450000.000 -> 450,000
+    return f"{v:.3f}".rstrip("0").rstrip(".")  # 20.000 -> 20, 0.620 -> 0.62
 
 
 def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
@@ -677,9 +679,12 @@ def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
         lowering_text = ("none among the main factors; the strongest factor that lowers risk is "
                          f"{name(any_lower['feature'].iloc[0], any_lower['feature_value'].iloc[0])}" if len(any_lower)
                          else "none: every factor in the model raises this applicant's risk")
+    any_lower = eligible[eligible["shap_value"] < 0].sort_values("shap_value")
     facts = {
         "raising": [name(f, x) for f, v, x in zip(main["feature"], main["shap_value"], main["feature_value"]) if v > 0],
         "lowering": lowering,
+        "strongest_lowering": (name(any_lower["feature"].iloc[0], any_lower["feature_value"].iloc[0])
+                               if len(any_lower) else None),
         "lowering_text": lowering_text,
         "actionable": [f"{a['word']} {a['lever']}" for a in actionable],
     }
@@ -879,25 +884,44 @@ def build_fact_sentence(decision: str, prob: str, shap_context: str) -> str:
             f"({RISK_BAND[decision]}), driven mainly by: {'; '.join(top_lines)}.")
 
 
-PROTECTED_QUESTION = (r"\b(gender|sex|male|female|wom[ae]n|men|age|aged|ages|old|older|young|younger|elderly|birth|"
-                      r"family\s+status|marital|married|divorced|widow\w*|children|kids|pregnan\w*|"
-                      r"fair|fairness|unfair\w*|bias\w*|discriminat\w*|protected)\b")
+PROTECTED_QUESTION = (
+    r"\b(gender|sex|male|female|wom[ae]n|men|age|aged|ages|older|young|younger|elderly|birth|"
+    r"how\s+old\s+(?:is|are)\s+(?:the\s+|this\s+)?(?:applicant|borrower|person|customer|client)s?|"
+    r"family\s+status|marital|married|being\s+single|(?:is|are|was|were)\s+single|single\s+(?:parent|mother|father|applicant|people|person|status)|divorced|widow\w*|children|kids|pregnan\w*|"
+    r"race|racial\w*|ethnic\w*|religio\w*|nationalit\w*|national\s+origin|citizenship|immigra\w*|skin\s+colou?r|"
+    r"fairness|unfair\w*|treat\w*\s+fairly|fair(?:ly)?\s+(?:to|for|towards)|"
+    r"(?:model|decision|system|scoring|this|it)\s+(?:is\s+)?fair\b|is\s+(?:the\s+|this\s+)?(?:model|decision|system|scoring)\s+fair|"
+    r"bias\w*|discriminat\w*|protected)\b")
+ELIGIBILITY_QUESTION = (r"\b(eligib\w*|qualif\w*|meets?\s+(?:the\s+|our\s+)?(?:credit\s+)?policy|"
+                        r"under\s+(?:the\s+|our\s+)?(?:credit\s+)?policy)\b")
 CHANGE_QUESTION = (r"\b(chang\w*|improv\w*|better|fix|raise|increase|boost|odds|chances|differently|"
                    r"what\s+(?:can|could|should|would|must)\b.*\b(?:do|need|they|applicant))\b")
 WHY_QUESTION = r"\b(why|reasons?|explain\w*|how\s+come|caus\w*|driv\w*|factors?|weigh\w*|result)\b"
 
 PROTECTED_ANSWER = (
-    "Gender, age and family status are not inputs to this model, so they play no direct part in this result. "
-    "Some inputs, such as occupation and employment length, are correlated with them, so the model can still "
-    "reflect them indirectly; the Fairness and limitations section of the project README describes how this "
-    "was checked.")
+    "This model does not use gender, age or family status as inputs, and the dataset does not record race, "
+    "ethnicity, religion or nationality at all, so none of these play a direct part in this result. Some inputs, "
+    "such as occupation and employment length, can be correlated with protected characteristics, so the model may "
+    "still reflect them indirectly. The Fairness and limitations section of the project README reports an offline "
+    "audit by age group and gender only; it does not cover family status, race, ethnicity, religion or nationality.")
+
+
+def eligibility_answer(decision: str) -> str:
+    """Fixed answer to "is this applicant eligible under our credit policy?": the policy's rule for the
+    applicant's risk band, plus the checks the policy leaves to an underwriter."""
+    _, level, lo, hi, action = next(b for b in BANDS if b[0] == decision)
+    return (f"Under the policy's risk scoring this applicant is in the {level}-risk band ({band_range(lo, hi)}), "
+            f"and the policy's rule for that band is: {action}. Eligibility also depends on checks this system "
+            "leaves to an underwriter: age eligibility, employment history, other debts, past defaults or "
+            "bankruptcies, loan amount and loan-to-value limits, and affordability.")
 NO_CHANGES_ANSWER = "No changes are needed: this applicant's risk is already in the lowest band."
 
 
 def question_type(question: str) -> str:
-    """protected (gender, age, family status, fairness), change (what to improve), why, or other."""
+    """protected (protected characteristics, fairness), eligibility, change (what to improve), why, or other."""
     q = question or ""
-    for qtype, pattern in (("protected", PROTECTED_QUESTION), ("change", CHANGE_QUESTION), ("why", WHY_QUESTION)):
+    for qtype, pattern in (("protected", PROTECTED_QUESTION), ("eligibility", ELIGIBILITY_QUESTION),
+                           ("change", CHANGE_QUESTION), ("why", WHY_QUESTION)):
         if re.search(pattern, q, re.IGNORECASE):
             return qtype
     return "other"
@@ -905,7 +929,7 @@ def question_type(question: str) -> str:
 
 def needs_fixed_answer(qtype: str, decision: str) -> bool:
     """Questions answered with fixed text, without the LLM."""
-    return qtype == "protected" or (qtype == "change" and decision == "AUTO-APPROVE")
+    return qtype in ("protected", "eligibility") or (qtype == "change" and decision == "AUTO-APPROVE")
 
 
 def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -> str:
@@ -913,6 +937,8 @@ def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -
     or breaks a guardrail."""
     if qtype == "protected":
         return PROTECTED_ANSWER
+    if qtype == "eligibility":
+        return eligibility_answer(decision)
     level = RISK_LEVEL[decision]
     if qtype == "change":
         if decision == "AUTO-APPROVE":
@@ -922,9 +948,17 @@ def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -
         return ("To lower the risk, the applicant could aim for a "
                 f"{', a '.join(facts['actionable'])}.")  # e.g. "a longer Loan Term (Months)"
     if qtype == "why":
-        raising = _join(facts["raising"])
-        return (f"The overall risk level is {level}. The main factors raising it are {raising}; "
-                f"the main factors lowering it are {facts['lowering_text']}.")
+        def factors(items, verb):  # "The main factor raising it is X" / "The main factors raising it are X, Y"
+            return f"the main factor {verb} it is {items[0]}" if len(items) == 1 else \
+                f"the main factors {verb} it are {', '.join(items[:-1])} and {items[-1]}"
+        raising = factors(facts["raising"], "raising") if facts["raising"] else "none of the main factors raise it"
+        if facts["lowering"]:
+            lowering = factors(facts["lowering"], "lowering")
+        elif facts.get("strongest_lowering"):
+            lowering = f"none of the main factors lower it, and the strongest factor that does is {facts['strongest_lowering']}"
+        else:
+            lowering = "no factor in the model lowers it"
+        return f"The overall risk level is {level}: {raising}; {lowering}."
     if decision == "AUTO-APPROVE":
         return "This applicant's profile keeps risk comfortably within the lowest band."
     return f"The overall risk level is {level}, based on the factors listed above."
@@ -1011,7 +1045,7 @@ QUOTA_MESSAGE = ("The free GPU quota for this visitor has run out, so a fixed an
 def classify_llm_error(e: Exception) -> str:
     if isinstance(e, FuturesTimeout):
         return f"timed out after {LLM_TIME_LIMIT_S:g} s"
-    if re.search(r"quota|exceeded your", str(e), re.IGNORECASE):
+    if "Quota" in type(e).__name__ or re.search(r"quota|exceeded your|GPU limit|runs limit", str(e), re.IGNORECASE):
         return QUOTA_ERROR
     return f"LLM error ({type(e).__name__})"
 

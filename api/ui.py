@@ -1,5 +1,7 @@
 """Gradio UI: Dashboard, Scorer and AI Agent tabs. Calls api/core.py directly."""
 import html
+import math
+import re
 
 import gradio as gr
 import plotly.graph_objects as go
@@ -107,10 +109,18 @@ def collect(ext1, ext2, ext3, income, credit, annuity, goods, age, emp_years,
     def number(feature, v):  # blank -> missing (never 0); a typed 0 stays 0
         if v is None or (isinstance(v, str) and not v.strip()):
             return None
+        name, text = FIELD_NAMES.get(feature, feature), str(v).strip()
+        if re.fullmatch(r"[+-]?\d+,\d+", text) and not re.fullmatch(r"[+-]?\d{1,3}(,\d{3})+", text):
+            raise gr.Error(f"{name}: use a dot for decimals, e.g. 0.62 (got {text[:20]!r}).")
+        if re.fullmatch(r"[+-]?\d{1,3}(,\d{3})+(\.\d+)?", text):  # thousands separators: 180,000
+            text = text.replace(",", "")
         try:
-            return float(str(v).replace(",", "").strip())
+            f = float(text)
         except ValueError:
-            raise gr.Error(f"{FIELD_NAMES.get(feature, feature)} must be a number, got {str(v)[:20]!r}.")
+            raise gr.Error(f"{name} must be a number, got {text[:20]!r}.")
+        if not math.isfinite(f):
+            raise gr.Error(f"{name} must be a finite number, got {text[:20]!r}.")
+        return f
 
     ext1, ext2, ext3 = number("EXT_SOURCE_1", ext1), number("EXT_SOURCE_2", ext2), number("EXT_SOURCE_3", ext3)
     income, credit = number("AMT_INCOME_TOTAL", income), number("AMT_CREDIT", credit)
@@ -155,8 +165,8 @@ def shap_chart(factors: list[dict]) -> go.Figure:
         hovertemplate="%{y}<br>value: %{customdata}<br>SHAP: %{x:+.3f}<extra></extra>",
     ))
     fig.update_layout(
-        template="plotly_white", height=340, margin=dict(l=10, r=10, t=36, b=10),
-        title="Red raises default risk, green lowers it (SHAP, log-odds)",
+        template="plotly_white", height=350, margin=dict(l=10, r=10, t=50, b=10),
+        title="Red raises default risk, green lowers it<br>(SHAP values, log-odds)",
         title_font=dict(size=12, color="#64748b"), font=dict(size=11, color="#334155"),
         paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         xaxis=dict(zeroline=True, zerolinecolor="#94a3b8", gridcolor="#e2e8f0", griddash="dash"),
@@ -196,15 +206,32 @@ def run_score(*inputs):
 AGENT_PLACEHOLDER = "<div class='muted'>Ask a question to see the agent's answer.</div>"
 
 
+SCORE_PLACEHOLDER = "<div class='muted'>Score an applicant to see the decision.</div>"
+
+
 def clear_agent_answer():
     return AGENT_PLACEHOLDER, ""
+
+
+# Clears the score result and the agent's answer (decision, ratios, chart, answer badge, answer)
+CLEAR_JS = f"() => [{SCORE_PLACEHOLDER!r}, '', null, {AGENT_PLACEHOLDER!r}, '']"
+
+
+def scroll_js(elem_id: str) -> str:
+    """Scroll a result card into view unless its top is already in the upper half of the screen.
+    Gradio's scroll_to_output is switched off on Spaces, so this runs in the browser instead."""
+    return ("() => { const el = document.getElementById('%s'); if (!el) return [];"
+            " const top = el.getBoundingClientRect().top;"
+            " if (top < 0 || top > window.innerHeight * 0.5) el.scrollIntoView({behavior: 'smooth', block: 'start'});"
+            " return []; }" % elem_id)
 
 
 def run_ask(question, *inputs):
     """Streams the LangGraph run: the deterministic result appears as soon as the applicant is
     scored, then each LLM draft and guardrail decision, then the final answer."""
     if not question or not question.strip():
-        raise gr.Error("Type a question, or click one of the sample questions.")
+        yield ("<div class='warn'>Type a question in the box above, or click one of the sample questions.</div>", "")
+        return
     try:
         steps = core.ask_stream(collect(*inputs), question[:1000])
         for state in steps:
@@ -396,12 +423,12 @@ THEME = gr.themes.Soft(
 )
 
 CSS = """
-.gradio-container {max-width: 100% !important; padding: 0 !important; margin: 0 !important; background: #f8fafc !important;}
+.gradio-container {max-width: 100% !important; padding: 0 !important; margin: 0 !important; background: #f8fafc !important; overflow: visible !important;}
 .gradio-container > .main, .gradio-container .wrap, .gradio-container .contain {padding: 0 !important; margin: 0 !important; max-width: 100% !important;}
 body {margin: 0 !important;}
 #shell {gap: 0 !important; min-height: 100vh !important; flex-wrap: nowrap !important;}
 #sidebar {background: linear-gradient(180deg, #0b3d91 0%, #062c6e 100%) !important; padding: 20px 10px !important;
-          min-height: 100vh !important; position: sticky !important; top: 0 !important; align-self: flex-start !important; gap: 6px !important;
+          min-height: 100vh !important; align-self: stretch !important; gap: 6px !important;
           border-radius: 0 !important;}
 #sidebar .brand {padding: 4px 12px 20px !important; border-bottom: 1px solid #ffffff22 !important; margin-bottom: 10px !important;}
 #sidebar .brand-title {color: #fff !important; font-size: 1.35em !important; font-weight: 700 !important;}
@@ -540,9 +567,9 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                         with gr.Row():
                             example_btn = gr.Button("Load example applicant", size="sm")
                         gr.HTML("<div class='muted small'>The example is synthetic: made-up values, not a real applicant.</div>")
-                    with gr.Column(elem_classes="card", scale=1):
+                    with gr.Column(elem_classes="card", scale=1, elem_id="decision-card"):
                         gr.HTML("<h3>Decision</h3>")
-                        decision_html = gr.HTML("<div class='muted'>Score an applicant to see the decision.</div>")
+                        decision_html = gr.HTML(SCORE_PLACEHOLDER)
                         gr.HTML("<h3 style='margin-top:14px;font-size:1em'>Top SHAP Factors</h3>")
                         shap_plot = gr.Plot(show_label=False)
                         details_md = gr.Markdown()
@@ -552,7 +579,10 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                 gr.HTML("<div class='page-head'><h1>AI Loan Officer Agent</h1><div class='muted'>The agent uses the "
                         "applicant from the Scorer page. It retrieves the relevant credit policy (FAISS), reads the "
                         "SHAP factors, and an open-weights LLM writes the narrative inside guardrails. The decision "
-                        "appears at once; the narrative usually follows within a few seconds.</div></div>")
+                        "appears at once; the narrative usually follows within a few seconds.</div>"
+                        "<div class='muted small' style='margin-top:6px'>Free AI answers are limited by Hugging Face's GPU "
+                        "quota; logging in to Hugging Face gives more. When the quota runs out, a fixed answer is shown "
+                        "instead.</div></div>")
                 applicant_html = gr.HTML(applicant_card())
                 with gr.Column(elem_classes="card"):
                     gr.HTML("<h3 style='font-size:1em'>Sample Questions</h3>")
@@ -560,7 +590,7 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                         qbtns = [gr.Button(q, size="sm", elem_classes="qpill", scale=0) for q in SAMPLE_QUESTIONS]
                     question = gr.Textbox("", placeholder=SAMPLE_QUESTIONS[0], label="Your Question", lines=3, max_length=1000)
                     ask_btn = gr.Button("Ask Agent", variant="primary", size="lg")
-                with gr.Column(elem_classes="card"):
+                with gr.Column(elem_classes="card", elem_id="answer-card"):
                     gr.HTML("<h3>Agent Answer</h3>")
                     agent_decision = gr.HTML(AGENT_PLACEHOLDER)
                     agent_md = gr.Markdown()
@@ -579,10 +609,12 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
             ev.then(applicant_card, inputs, applicant_html, show_progress="hidden", queue=False)
 
     score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_name="score",
-                    api_visibility="undocumented", scroll_to_output=True)
-    # #3: a changed applicant clears the agent's old answer
+                    api_visibility="undocumented").then(None, js=scroll_js("decision-card"))
+    # A changed applicant clears the old score and the agent's old answer. In the browser only (no
+    # server round trip), so a late event can't wipe a newer result.
     for field in inputs:
-        field.change(clear_agent_answer, outputs=[agent_decision, agent_md], queue=False, show_progress="hidden")
+        field.change(None, outputs=[decision_html, details_md, shap_plot, agent_decision, agent_md],
+                     js=CLEAR_JS, show_progress="hidden")
     example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
                                                     "age", "emp", "fam", "kids", "contract", "income_type",
                                                     "education", "family", "housing", "occupation", "own_car",
@@ -590,8 +622,8 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                       outputs=inputs, api_name="example", api_visibility="undocumented")
     for b, q in zip(qbtns, SAMPLE_QUESTIONS):
         b.click(lambda q=q: q, outputs=question, show_progress="hidden", queue=False)
-    ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md], scroll_to_output=True,
-                  concurrency_limit=1, api_name="ask", api_visibility="undocumented")
+    ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
+                  concurrency_limit=1, api_name="ask", api_visibility="undocumented").then(None, js=scroll_js("answer-card"))
 
     demo.load(dashboard, outputs=[dash, dash_details])
 
