@@ -524,7 +524,7 @@ SHAP_LABELS = {
 # and location factors so improvement advice never leans on things outside their control.
 ACTIONABLE_FEATURES = {
     "EXT_SOURCE_1", "EXT_SOURCE_2", "EXT_SOURCE_3",
-    "AMT_INCOME_TOTAL", "AMT_CREDIT", "AMT_ANNUITY", "AMT_GOODS_PRICE",
+    "AMT_INCOME_TOTAL", "AMT_CREDIT", "AMT_ANNUITY",
     "CREDIT_INCOME_RATIO", "ANNUITY_INCOME_RATIO", "CREDIT_GOODS_RATIO",
     "LOAN_TERM_MONTHS", "INCOME_PER_PERSON", "DOCUMENT_COUNT",
     "AMT_REQ_CREDIT_BUREAU_QRT", "NAME_CONTRACT_TYPE",
@@ -553,11 +553,10 @@ FACTOR_TO_LEVER = {
     "AMT_INCOME_TOTAL": "income",
     "AMT_CREDIT": "loan_amount", "CREDIT_INCOME_RATIO": "loan_amount", "CREDIT_GOODS_RATIO": "loan_amount",
     "LOAN_TERM_MONTHS": "term", "AMT_ANNUITY": "term", "ANNUITY_INCOME_RATIO": "term",
-    "AMT_GOODS_PRICE": "goods_price",
-}
+}  # no Goods Price: its SHAP value can raise risk while a higher price lowers PD (via the ratio)
 LEVER_LABEL = {"EXT_SOURCE_1": "Credit Bureau Score 1", "EXT_SOURCE_2": "Credit Bureau Score 2",
                "EXT_SOURCE_3": "Credit Bureau Score 3", "income": "Monthly Income", "loan_amount": "Loan Amount",
-               "term": "Loan Term (Months)", "goods_price": "Goods Price"}
+               "term": "Loan Term (Months)"}
 # How each direction reads for a lever (guardrails map these words back to higher/lower)
 LEVER_WORDS = {"term": {"higher": "longer", "lower": "shorter"},
                "loan_amount": {"higher": "larger", "lower": "smaller"}}
@@ -583,8 +582,6 @@ def lever_probe(row: pd.DataFrame, lever: str, direction: str) -> pd.DataFrame |
             raw[lever] = min(max(raw[lever] + (0.05 if up else -0.05), 0.0), 1.0)
         elif lever == "income":
             raw["AMT_INCOME_TOTAL"] *= 1.1 if up else 0.9
-        elif lever == "goods_price":
-            raw["AMT_GOODS_PRICE"] *= 1.1 if up else 0.9
         elif lever in ("term", "loan_amount"):
             credit, annuity = raw["AMT_CREDIT"], raw["AMT_ANNUITY"]
             term = credit / annuity
@@ -741,6 +738,38 @@ _STEM_RE = re.compile("|".join(re.escape(s) for s in sorted({_stem(l) for l in S
                                                            key=len, reverse=True)), re.IGNORECASE)
 
 
+_RISK = r"(?:the\s+|this\s+|their\s+|overall\s+|default\s+|applicant'?s?\s+)*risk"
+_LOWER_CLAIM = (rf"\b(?:lower\w*|reduc\w*|decreas\w*|mitigat\w*|offset\w*)\W+(?:\w+\W+){{0,2}}?{_RISK}|"
+                rf"\brisk\b\W+(?:\w+\W+){{0,3}}?(?:lower\w*|reduc\w*|decreas\w*|mitigat\w*|offset\w*)\b|"
+                rf"\blow\s+risk\b[^.;]*\b(?:due\s+to|because\s+of|thanks\s+to)\b")
+_RAISE_CLAIM = (rf"\b(?:rais\w*|increas\w*|push\w*\s+up|add\w*\s+to)\W+(?:\w+\W+){{0,2}}?{_RISK}|"
+                rf"\brisk\b\W+(?:\w+\W+){{0,3}}?(?:rais\w*|increas\w*|driv\w*)\b|"
+                rf"\b(?:high|elevated|moderate)\b[^.;]*\b(?:due\s+to|because\s+of|caused\s+by|driven\s+\w*\s*by)\b")
+_COUNTERFACTUAL = r"\b(would|could|can|if|should|consider\w*|focus\w*|to\s+(?:lower|reduce|raise|improve))\b"
+
+
+def wrong_factor_direction(text: str, facts: dict) -> str | None:
+    """A factor said to raise risk when the model says it lowers it, or the other way round.
+    Advice and what-ifs ("a longer term would lower risk") are checked elsewhere."""
+    actual = {}
+    for key, direction in (("raising", "raises"), ("lowering", "lowers")):
+        for name in facts.get(key, []):
+            actual.setdefault(_stem(name).lower(), set()).add(direction)
+    for clause in re.split(r"[.;!?]|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b", text, flags=re.IGNORECASE):
+        if re.search(_COUNTERFACTUAL, clause, re.IGNORECASE):
+            continue
+        lowers = re.search(_LOWER_CLAIM, clause, re.IGNORECASE)
+        raises = re.search(_RAISE_CLAIM, clause, re.IGNORECASE)
+        if bool(lowers) == bool(raises):  # no claim, or both in one clause
+            continue
+        claim = "lowers" if lowers else "raises"
+        for m in _STEM_RE.finditer(clause):
+            known = actual.get(m.group(0).lower(), set())
+            if known and claim not in known:
+                return f"{m.group(0)} {next(iter(known))} this applicant's risk"
+    return None
+
+
 def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
     """Return the name of the first guardrail the text breaks, or None if it passes."""
     if re.search(r"\b(declin\w*|reject\w*|denied|approved|auto-?approv\w*|(manual|senior)\s+(underwriter\s+)?review)\b",
@@ -760,6 +789,9 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
         return "names the wrong risk level"
     if re.search(PROTECTED_WORDS, unlabelled, re.IGNORECASE):
         return "cites a protected attribute"
+    wrong = wrong_factor_direction(text, facts)
+    if wrong:
+        return f"states a factor's direction wrongly ({wrong})"
     if decision == "AUTO-APPROVE":
         # Descriptive wording ("factors that lower the risk") is fine; advice is not
         if re.search(r"\b(should|consider\w*|could|recommend\w*|suggest\w*|focus\s+on|to\s+(?:further\s+)?improve|"

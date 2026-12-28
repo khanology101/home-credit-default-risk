@@ -116,3 +116,25 @@ def test_fallback_matches_question_type(core, ui):
     assert "the applicant could aim for" in change or "within the applicant's control" in change
     assert other.endswith("The overall risk level is high, based on the factors listed above.")
     assert len(set(answers.values())) == 3
+
+
+# 10. Goods Price is never advised: its SHAP value raises risk while a higher price lowers PD
+def test_goods_price_is_not_actionable(core, ui):
+    assert "AMT_GOODS_PRICE" not in core.FACTOR_TO_LEVER and "Goods Price" not in core.LEVER_LABEL.values()
+    for changes in ({}, DECLINED, {"ext2": 0.35, "ext3": 0.4}):
+        row, _ = core.prepare_features(ui.collect(*form(ui, **changes)))
+        _, actionable, facts = core.get_shap_context(row)
+        assert not any("Goods Price" in a for a in facts["actionable"]) and "Goods Price would" not in actionable
+
+
+# 11. A draft that states a factor's direction wrongly is rejected
+@pytest.mark.parametrize("text,expected", [
+    ("The risk is high due to low Credit Bureau Scores and a high Goods Price.", None),  # live draft: correct
+    ("Goods Price lowers the risk for this applicant.", "states a factor's direction wrongly (Goods Price raises this applicant's risk)"),
+    ("The risk is high because of the Loan Term.", "states a factor's direction wrongly (Loan Term lowers this applicant's risk)"),
+    ("A longer Loan Term would lower the risk.", None),  # a what-if, not a statement about this applicant
+])
+def test_wrong_factor_direction_is_rejected(core, text, expected):
+    facts = {"raising": ["Credit Bureau Score 3", "Goods Price"], "lowering": ["Loan Term (Months)"],
+             "actionable": ["longer Loan Term (Months)"]}
+    assert core.guardrail_violation(text, "DECLINED", facts) == expected
