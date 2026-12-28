@@ -748,6 +748,32 @@ _RAISE_CLAIM = (rf"\b(?:rais\w*|increas\w*|push\w*\s+up|add\w*\s+to)\W+(?:\w+\W+
 _COUNTERFACTUAL = r"\b(would|could|can|if|should|consider\w*|focus\w*|to\s+(?:lower|reduce|raise|improve))\b"
 
 
+_CLAUSE_SPLIT = r"[.;!?]|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b"
+_ADJECTIVE_DIRECTION = {"higher": "higher", "longer": "higher", "larger": "higher", "bigger": "higher",
+                        "lower": "lower", "shorter": "lower", "smaller": "lower"}
+
+
+def _described_direction(text: str, pos: int, word: str, helpful: set) -> str | None:
+    """For "a longer Loan Term" inside a statement about what raises or lowers risk (not advice):
+    "ok" if it agrees with the model's helpful direction, "wrong" if not, None if it isn't such a
+    description. A longer term raising risk agrees with a model that advises a shorter one."""
+    direction = _ADJECTIVE_DIRECTION.get(word.lower())
+    if direction is None or not helpful:
+        return None
+    cuts = [0] + [m.end() for m in re.finditer(_CLAUSE_SPLIT, text, re.IGNORECASE)] + [len(text)]
+    start = max(c for c in cuts if c <= pos)
+    end = min((c for c in cuts if c > pos), default=len(text))
+    clause = text[start:end]
+    if re.search(_COUNTERFACTUAL, clause, re.IGNORECASE):
+        return None
+    lowers = re.search(_LOWER_CLAIM, clause, re.IGNORECASE)
+    raises = re.search(_RAISE_CLAIM, clause, re.IGNORECASE)
+    if bool(lowers) == bool(raises):
+        return None
+    agrees = (direction in helpful) == bool(lowers)
+    return "ok" if agrees else "wrong"
+
+
 def wrong_factor_direction(text: str, facts: dict) -> str | None:
     """A factor said to raise risk when the model says it lowers it, or the other way round.
     Advice and what-ifs ("a longer term would lower risk") are checked elsewhere."""
@@ -755,7 +781,7 @@ def wrong_factor_direction(text: str, facts: dict) -> str | None:
     for key, direction in (("raising", "raises"), ("lowering", "lowers")):
         for name in facts.get(key, []):
             actual.setdefault(_stem(name).lower(), set()).add(direction)
-    for clause in re.split(r"[.;!?]|\bbut\b|\bwhile\b|\bwhereas\b|\balthough\b", text, flags=re.IGNORECASE):
+    for clause in re.split(_CLAUSE_SPLIT, text, flags=re.IGNORECASE):
         if re.search(_COUNTERFACTUAL, clause, re.IGNORECASE):
             continue
         lowers = re.search(_LOWER_CLAIM, clause, re.IGNORECASE)
@@ -816,6 +842,11 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
             return f"advises a change the model doesn't support ({verb}{tail.rstrip()})"
         stem = factor.group(0)
         ok = allowed.get(stem.lower(), set())
+        described = _described_direction(text, m.start(), verb, ok)
+        if described == "wrong":
+            return f"states a factor's direction wrongly ({verb} {stem})"
+        if described == "ok":  # "factors raising risk, such as a longer Loan Term": a description, not advice
+            continue
         if not ok:
             return f"advises a factor that isn't actionable ({verb} {stem})"
         if verb.lower().startswith("improv"):  # "improve" only gives a direction for scores and income

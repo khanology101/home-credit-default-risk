@@ -138,3 +138,19 @@ def test_wrong_factor_direction_is_rejected(core, text, expected):
     facts = {"raising": ["Credit Bureau Score 3", "Goods Price"], "lowering": ["Loan Term (Months)"],
              "actionable": ["longer Loan Term (Months)"]}
     assert core.guardrail_violation(text, "DECLINED", facts) == expected
+
+
+# 11b. Describing a factor's direction correctly is not advice (exact live draft, declined applicant)
+LIVE_DECLINED = {"raising": ["Credit Bureau Score 3", "Credit Bureau Score 2", "Goods Price", "Loan Term (Months)"],
+                 "lowering": [], "actionable": ["higher Credit Bureau Score 3", "higher Credit Bureau Score 2",
+                                                "shorter Loan Term (Months)"]}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("This result is due to the high overall risk level and the factors raising risk, such as low Credit Bureau "
+     "Scores and longer Loan Term. The applicant should focus on improving Credit Bureau Scores 3 and 2.", None),
+    ("The factors raising risk include a shorter Loan Term.", "states a factor's direction wrongly (shorter Loan Term)"),
+    ("The applicant should consider a longer Loan Term.", "gives advice that contradicts the model (longer Loan Term)"),
+])
+def test_correct_direction_descriptions_pass(core, text, expected):
+    assert core.guardrail_violation(text, "DECLINED", LIVE_DECLINED) == expected
