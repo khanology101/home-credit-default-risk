@@ -473,6 +473,8 @@ class AgentState(TypedDict):
     llm_error: str | None  # why the LLM produced nothing usable (timeout, quota, GPU error)
     retry_skipped: bool    # a retry was due but wouldn't fit before the time limit
     llm_used: bool
+    question_type: str     # protected / change / why / other (see question_type)
+    fixed_answer: bool     # answered with fixed text by design, without the LLM
     answer: str
 
 
@@ -623,8 +625,15 @@ def improvement_direction(row: pd.DataFrame, feature: str) -> str | None:
     return lever_direction(row, lever)
 
 
-def _fmt(v) -> str:
-    return f"{v:.3f}" if np.isfinite(v) else "missing"
+def _fmt(v, feature: str | None = None) -> str:
+    """A feature value for people: category names instead of codes ("Laborers", not 8.000)."""
+    if not np.isfinite(v):
+        return "missing"
+    if feature in CATEGORIES:
+        names = [k for k, code in CATEGORIES[feature].items() if float(code) == float(v)]
+        if names:
+            return {"Y": "Yes", "N": "No"}.get(names[0], names[0])
+    return f"{v:.3f}"
 
 
 def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
@@ -633,7 +642,7 @@ def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
     lines = ["Top factors driving this decision:"]
     for _, r in sdf.head(5).iterrows():
         direction = "INCREASES" if r["shap_value"] > 0 else "DECREASES"
-        lines.append(f"  - {label(r['feature'])} = {_fmt(r['feature_value'])} "
+        lines.append(f"  - {label(r['feature'])} = {_fmt(r['feature_value'], r['feature'])} "
                      f"→ {direction} default risk by {abs(r['shap_value']):.3f}")
 
     actionable, seen = [], set()
@@ -654,7 +663,7 @@ def get_shap_context(row: pd.DataFrame) -> tuple[str, str, dict]:
     else:
         actionable_context = "\n".join(
             ["Factors the applicant can improve to raise approval odds:"]
-            + [f"  - {a['label']} = {_fmt(a['value'])} → increases default risk by {a['shap']:.3f} "
+            + [f"  - {a['label']} = {_fmt(a['value'], a['feature'])} → increases default risk by {a['shap']:.3f} "
                f"(a {a['word']} {a['lever']} would lower risk)" for a in actionable])
 
     eligible = sdf[~sdf["feature"].isin(PROTECTED_FEATURES)]
@@ -685,6 +694,8 @@ def get_applicant_node(state: AgentState) -> AgentState:
     prob = float(model.predict_proba(row)[0, 1])
     state["applicant_data"] = {"default_probability": f"{prob:.2%}", "decision": get_decision(prob)}
     state["shap_context"], state["actionable_context"], state["facts"] = get_shap_context(row)
+    state["question_type"] = question_type(state["question"])
+    state["fixed_answer"] = needs_fixed_answer(state["question_type"], state["applicant_data"]["decision"])
     return state
 
 
@@ -711,8 +722,12 @@ _DOWN = r"decreas\w*|reduc\w*|lower(?:ing)?|cut\w*|shorten\w*|shorter|smaller"
 
 
 _SCORE_NAMES_RE = re.compile(
-    r"\b(?:credit\s+bureau\s+)?scores?\s+[1-3](?:\s*(?:,|and|&|or)\s*(?:(?:credit\s+bureau\s+)?score\s+)?[1-3])*\b",
+    r"\b(?:credit\s+bureau\s+)?scores?\s+[1-3](?:\s*(?:,\s*(?:and|or|&)?|and|&|or)\s*(?:(?:credit\s+bureau\s+)?score\s+)?[1-3])*\b",
     re.IGNORECASE)
+_DIRECTION = r"increas\w*|rais\w*|higher|boost\w*|extend\w*|longer|larger|bigger|" + _DOWN  # not "improve"
+ADVICE_CUE = (r"\b(should|could|consider\w*|recommend\w*|suggest\w*|focus\w*\s+on|needs?\s+to|work\w*\s+on|"
+              r"try\w*|aim\w*|would\s+help|helps?)\b")
+ONLY_UP_STEMS = {"credit bureau score", "monthly income"}  # "improve" can only mean higher for these
 WORD_TO_DIRECTION = {"higher": "higher", "lower": "lower", "longer": "higher", "shorter": "lower",
                      "larger": "higher", "smaller": "lower"}
 
@@ -771,11 +786,26 @@ def guardrail_violation(text: str, decision: str, facts: dict) -> str | None:
         ok = allowed.get(stem.lower(), set())
         if not ok:
             return f"advises a factor that isn't actionable ({verb} {stem})"
-        if verb.lower().startswith("improv"):  # direction-neutral wording is fine
-            continue
+        if verb.lower().startswith("improv"):  # "improve" only gives a direction for scores and income
+            if stem.lower() in ONLY_UP_STEMS:
+                continue
+            return f"advises a change without a direction ({verb} {stem})"
         wanted = "higher" if re.fullmatch(_UP, verb, re.IGNORECASE) else "lower"
         if wanted not in ok:
             return f"gives advice that contradicts the model ({verb} {stem})"
+    # Advice without a change-verb ("focus on Goods Price", "work on Education Level"): every factor
+    # an advice sentence names must be on the actionable list, and the sentence must give a direction
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if not re.search(ADVICE_CUE, sentence, re.IGNORECASE):
+            continue
+        named = [m.group(0) for m in _STEM_RE.finditer(sentence)]
+        for stem in named:
+            if not allowed.get(stem.lower()):
+                return f"advises a factor that isn't actionable ({stem})"
+        directed = re.search(rf"\b({_DIRECTION})\b", sentence, re.IGNORECASE) or (
+            re.search(r"\bimprov\w*", sentence, re.IGNORECASE) and all(n.lower() in ONLY_UP_STEMS for n in named))
+        if named and not directed:
+            return f"advises a change without a direction ({', '.join(dict.fromkeys(named))})"
     return None
 
 
@@ -786,14 +816,55 @@ def build_fact_sentence(decision: str, prob: str, shap_context: str) -> str:
             f"({RISK_BAND[decision]}), driven mainly by: {'; '.join(top_lines)}.")
 
 
-def build_fallback_narrative(decision: str, facts: dict) -> str:
-    """Used when the LLM is unavailable, returns nothing, or breaks a guardrail."""
+PROTECTED_QUESTION = (r"\b(gender|sex|male|female|wom[ae]n|men|age|aged|ages|old|older|young|younger|elderly|birth|"
+                      r"family\s+status|marital|married|divorced|widow\w*|children|kids|pregnan\w*|"
+                      r"fair|fairness|unfair\w*|bias\w*|discriminat\w*|protected)\b")
+CHANGE_QUESTION = (r"\b(chang\w*|improv\w*|better|fix|raise|increase|boost|odds|chances|differently|"
+                   r"what\s+(?:can|could|should|would|must)\b.*\b(?:do|need|they|applicant))\b")
+WHY_QUESTION = r"\b(why|reasons?|explain\w*|how\s+come|caus\w*|driv\w*|factors?|weigh\w*|result)\b"
+
+PROTECTED_ANSWER = (
+    "Gender, age and family status are not inputs to this model, so they play no direct part in this result. "
+    "Some inputs, such as occupation and employment length, are correlated with them, so the model can still "
+    "reflect them indirectly; the Fairness and limitations section of the project README describes how this "
+    "was checked.")
+NO_CHANGES_ANSWER = "No changes are needed: this applicant's risk is already in the lowest band."
+
+
+def question_type(question: str) -> str:
+    """protected (gender, age, family status, fairness), change (what to improve), why, or other."""
+    q = question or ""
+    for qtype, pattern in (("protected", PROTECTED_QUESTION), ("change", CHANGE_QUESTION), ("why", WHY_QUESTION)):
+        if re.search(pattern, q, re.IGNORECASE):
+            return qtype
+    return "other"
+
+
+def needs_fixed_answer(qtype: str, decision: str) -> bool:
+    """Questions answered with fixed text, without the LLM."""
+    return qtype == "protected" or (qtype == "change" and decision == "AUTO-APPROVE")
+
+
+def build_fallback_narrative(decision: str, facts: dict, qtype: str = "other") -> str:
+    """Fixed text for the question type: used when the LLM is skipped, unavailable, returns nothing,
+    or breaks a guardrail."""
+    if qtype == "protected":
+        return PROTECTED_ANSWER
+    level = RISK_LEVEL[decision]
+    if qtype == "change":
+        if decision == "AUTO-APPROVE":
+            return NO_CHANGES_ANSWER
+        if not facts["actionable"]:
+            return "None of the main risk drivers are changes within the applicant's control."
+        return ("To lower the risk, the applicant could aim for a "
+                f"{', a '.join(facts['actionable'])}.")  # e.g. "a longer Loan Term (Months)"
+    if qtype == "why":
+        raising = _join(facts["raising"])
+        return (f"The overall risk level is {level}. The main factors raising it are {raising}; "
+                f"the main factors lowering it are {facts['lowering_text']}.")
     if decision == "AUTO-APPROVE":
-        return "This applicant's profile keeps risk comfortably within the approval threshold — no further action is needed."
-    if not facts["actionable"]:
-        return "No directly actionable factors were identified among this applicant's top risk drivers."
-    return ("To raise approval odds, the applicant should focus on a "
-            f"{', a '.join(facts['actionable'])}.")  # e.g. "a longer Loan Term (Months)"
+        return "This applicant's profile keeps risk comfortably within the lowest band."
+    return f"The overall risk level is {level}, based on the factors listed above."
 
 
 def _join(items: list[str]) -> str:
@@ -869,11 +940,16 @@ def draft_loop(generate, base: str, decision: str, facts: dict, max_retries: int
     return {"drafts": drafts, "retry_skipped": retry_skipped}
 
 
+QUOTA_ERROR = "GPU quota exceeded"
+QUOTA_MESSAGE = ("The free GPU quota for this visitor has run out, so a fixed answer is shown instead of the AI "
+                 "narrative. Log in on the Hugging Face page (huggingface.co) for more free GPU time, or try again later.")
+
+
 def classify_llm_error(e: Exception) -> str:
     if isinstance(e, FuturesTimeout):
         return f"timed out after {LLM_TIME_LIMIT_S:g} s"
     if re.search(r"quota|exceeded your", str(e), re.IGNORECASE):
-        return "GPU quota exceeded"
+        return QUOTA_ERROR
     return f"LLM error ({type(e).__name__})"
 
 
@@ -943,8 +1019,9 @@ def route_after_draft(state: AgentState) -> str:
 def finalize_node(state: AgentState) -> AgentState:
     """Deterministic fact sentence + the LLM narrative if it passed, else the fallback."""
     decision = state["applicant_data"]["decision"]
-    state["llm_used"] = bool(state["narrative"]) and state["violation"] is None
-    narrative = state["narrative"] if state["llm_used"] else build_fallback_narrative(decision, state["facts"])
+    state["llm_used"] = bool(state["narrative"]) and state["violation"] is None and not state["fixed_answer"]
+    narrative = state["narrative"] if state["llm_used"] else \
+        build_fallback_narrative(decision, state["facts"], state["question_type"])
     fact_sentence = build_fact_sentence(decision, state["applicant_data"]["default_probability"],
                                         state["shap_context"])
     state["answer"] = f"FINAL ANSWER: {decision}\n\n{fact_sentence} {narrative}"
@@ -961,7 +1038,8 @@ _graph.add_node("draft_narrative", draft_narrative_node)
 _graph.add_node("finalize", finalize_node)
 _graph.set_entry_point("get_applicant")
 _graph.add_edge("get_applicant", "retrieve_policy")
-_graph.add_conditional_edges("retrieve_policy", lambda s: "draft_narrative" if llm is not None else "finalize",
+_graph.add_conditional_edges("retrieve_policy",
+                             lambda s: "draft_narrative" if llm is not None and not s["fixed_answer"] else "finalize",
                              ["draft_narrative", "finalize"])
 _graph.add_conditional_edges("draft_narrative", route_after_draft, ["draft_narrative", "finalize"])
 _graph.add_edge("finalize", END)
@@ -975,7 +1053,7 @@ def _initial_state(raw: dict, question: str) -> dict:
         "policy_context": "", "shap_context": "", "actionable_context": "",
         "facts": {}, "narrative": "", "violation": None, "attempts": 0,
         "draft_log": [], "llm_error": None, "retry_skipped": False,
-        "llm_used": False, "answer": "",
+        "llm_used": False, "question_type": question_type(question), "fixed_answer": False, "answer": "",
     }
 
 
@@ -993,6 +1071,8 @@ def ask(raw: dict, question: str) -> dict:
         "shap_context": result["shap_context"],
         "answer": result["answer"],
         "llm_used": result["llm_used"],
+        "fixed_answer": result["fixed_answer"],
+        "question_type": result["question_type"],
         "llm_attempts": result["attempts"],
         "guardrail_rejection": result["violation"] if not result["llm_used"] else None,
         "llm_error": result["llm_error"],

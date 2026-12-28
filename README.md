@@ -118,6 +118,12 @@ default); at least 20 loans; PD above 35% excluded (the policy's decline band).
 *monthly* income and amounts as dataset currency units; this is an assumption, not a fact from the
 data.
 
+**Blank fields can lower the predicted risk.** Optional fields left blank are passed to the model as
+missing values, and the model learned what "missing" meant in the training data. For a weak
+applicant that can help: in one synthetic example, leaving credit bureau score 3 blank lowered the
+predicted PD from 56.04% to 41.23%. A real system would need to verify missing information instead
+of scoring it as given.
+
 ## Fairness and limitations
 This is an **offline fairness audit** of the test set, run once
 (`scripts/retrain_experiment.py`). It is not monitoring: nothing checks the deployed model's

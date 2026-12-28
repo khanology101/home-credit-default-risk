@@ -14,7 +14,9 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 MODEL_ID = os.getenv("ZEROGPU_LLM", "Qwen/Qwen2.5-7B-Instruct")  # Apache 2.0
 MAX_NEW_TOKENS = int(os.getenv("ZEROGPU_MAX_NEW_TOKENS", "60"))
-GPU_DURATION_S = int(os.getenv("ZEROGPU_DURATION", "20"))       # upper bound per call (quota)
+# Reserved per call (counts against the visitor's quota). The agent stops drafting at its 10 s wall-clock
+# limit (AGENT_LLM_TIMEOUT), which already includes waiting for the GPU, so 12 s covers it with 2 s to spare.
+GPU_DURATION_S = int(os.getenv("ZEROGPU_DURATION", "12"))
 ON_ZEROGPU = os.getenv("SPACES_ZERO_GPU", "").lower() in ("1", "true", "yes")  # as the spaces package checks
 DEVICE = "cuda" if ON_ZEROGPU or torch.cuda.is_available() else "cpu"
 

@@ -1,0 +1,118 @@
+"""One test per fixed bug: blank number fields, failed scoring, stale agent answers, fixed answers,
+advice wording, the number rule, and fallback text by question type."""
+import gradio as gr
+import pytest
+
+KEYS = ["ext1", "ext2", "ext3", "income", "credit", "annuity", "goods", "age", "emp", "fam", "kids",
+        "contract", "income_type", "education", "family", "housing", "occupation", "own_car", "own_realty"]
+DECLINED = {"ext2": 0.1, "ext3": 0.1}  # synthetic: the example applicant with weak bureau scores
+
+
+@pytest.fixture(scope="module")
+def ui():
+    from api import ui as u
+    return u
+
+
+def form(ui, **changes):
+    values = {**ui.EXAMPLE, **changes}
+    return [values[k] for k in KEYS]
+
+
+class NoLLM:
+    """Fails the test if the agent calls the LLM."""
+    single_call = False
+
+    def invoke(self, *args, **kwargs):
+        raise AssertionError("the LLM must not be called for this question")
+
+
+# 1. Optional number fields start empty and are sent as missing; a typed 0 is still 0
+def test_blank_number_fields_are_missing_not_zero(ui):
+    for field in (ui.ext1, ui.ext3, ui.emp, ui.income):
+        assert not isinstance(field, gr.Number) and field.value == ""  # Gradio's Number shows and sends 0
+    raw = ui.collect(*form(ui, ext1="", ext3="", emp="", ext2="0.62", income="180000"))
+    assert not {"EXT_SOURCE_1", "EXT_SOURCE_3", "EMPLOYMENT_YEARS"} & set(raw)
+    assert raw["EXT_SOURCE_2"] == 0.62 and raw["AMT_INCOME_TOTAL"] == 180000
+    assert ui.collect(*form(ui, emp="0"))["EMPLOYMENT_YEARS"] == 0.0
+
+
+# 2. A failed score clears the old decision, ratios and chart
+def test_failed_score_clears_old_result(ui):
+    html, md, fig = ui.run_score(*form(ui))
+    assert "AUTO-APPROVE" in html and md and fig is not None
+    for bad in (form(ui, ext2=5), form(ui, income=""), form(ui, credit="abc")):
+        html, md, fig = ui.run_score(*bad)
+        assert "Could not score" in html and md == "" and fig is None
+
+
+# 3. Changing any applicant field clears the agent's answer
+def test_applicant_change_clears_agent_answer(ui):
+    config = ui.demo.get_config_file()
+    fields = {f._id for f in ui.inputs}
+    targets = {ui.agent_decision._id, ui.agent_md._id}
+    cleared = {t[0] for dep in config["dependencies"] if set(dep["outputs"]) == targets
+               for t in dep["targets"] if t[1] == "change"}
+    assert fields <= cleared
+    assert ui.clear_agent_answer() == (ui.AGENT_PLACEHOLDER, "")
+
+
+# 5. Questions about gender, age, family status or fairness get a fixed answer, no LLM
+@pytest.mark.parametrize("question", ["Does gender affect this decision?", "Is the model fair to older applicants?",
+                                      "Does family status matter here?"])
+def test_protected_questions_get_fixed_answer(core, ui, monkeypatch, question):
+    monkeypatch.setattr(core, "llm", NoLLM())
+    r = core.ask(ui.collect(*form(ui, **DECLINED)), question)
+    assert r["fixed_answer"] and not r["llm_used"]
+    assert "not inputs to this model" in r["answer"] and "occupation and employment length" in r["answer"]
+    assert "README" in r["answer"]
+
+
+# 6. An auto-approved applicant asking what to improve gets "no changes needed", no LLM
+def test_approved_improvement_question_needs_no_changes(core, ui, monkeypatch):
+    monkeypatch.setattr(core, "llm", NoLLM())
+    r = core.ask(ui.collect(*form(ui)), "What should they change to improve their odds?")
+    assert r["decision"] == "AUTO-APPROVE" and r["fixed_answer"] and not r["llm_used"]
+    assert r["answer"].endswith(core.NO_CHANGES_ANSWER)
+
+
+# 7. Advice may only name changes from the actionable list, always with a direction
+FACTS = {"raising": [], "lowering": [], "actionable": ["higher Goods Price", "higher Credit Bureau Score 2"]}
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("The applicant should improve Goods Price.", "advises a change without a direction (improve Goods Price)"),
+    ("The applicant should focus on Goods Price.", "advises a change without a direction (Goods Price)"),
+    ("They should focus on their Education Level.", "advises a factor that isn't actionable (Education Level)"),
+    ("The applicant should focus on a higher Goods Price.", None),
+    ("They should focus on improving Credit Bureau Score 2.", None),
+])
+def test_advice_names_actionable_changes_with_direction(core, text, expected):
+    assert core.guardrail_violation(text, "MANUAL REVIEW", FACTS) == expected
+
+
+# 8. Lists of bureau-score names are not numbers (exact drafts rejected on the live Space)
+@pytest.mark.parametrize("text", [
+    "The applicant should focus on improving Credit Bureau Scores 3, 1, and 2.",
+    "This result is due to the high overall risk level, primarily driven by low Credit Bureau Scores and the loan "
+    "term. The applicant should focus on improving Credit Bureau Scores 3, 1, and 2 to lower the risk.",
+])
+def test_score_name_lists_are_not_numbers(core, text):
+    facts = {"actionable": [f"higher Credit Bureau Score {i}" for i in (1, 2, 3)]}
+    assert core.guardrail_violation(text, "DECLINED", facts) is None
+    assert core.guardrail_violation("Its default probability is 48%.", "DECLINED", facts) == "quotes a number"
+
+
+# 9. The fallback text matches the question type
+def test_fallback_matches_question_type(core, ui):
+    assert core.question_type("Why this result?") == "why"
+    assert core.question_type("What should they change?") == "change"
+    assert core.question_type("Is this applicant eligible under our credit policy?") == "other"
+    raw = ui.collect(*form(ui, **DECLINED))
+    answers = {q: core.ask(raw, q)["answer"] for q in ("Why this result?", "What should they change?",
+                                                       "Is this applicant eligible under our credit policy?")}
+    why, change, other = answers.values()
+    assert "The main factors raising it are" in why
+    assert "the applicant could aim for" in change or "within the applicant's control" in change
+    assert other.endswith("The overall risk level is high, based on the factors listed above.")
+    assert len(set(answers.values())) == 3

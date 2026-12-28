@@ -1,4 +1,6 @@
 """Gradio UI: Dashboard, Scorer and AI Agent tabs. Calls api/core.py directly."""
+import html
+
 import gradio as gr
 import plotly.graph_objects as go
 
@@ -39,6 +41,13 @@ EXAMPLE = dict(ext1=None, ext2=0.62, ext3=0.55, income=180000, credit=500000, an
                occupation="Laborers", own_car="No", own_realty="Yes")
 
 
+def num(label: str, info: str | None = None, visible: bool = True) -> gr.Textbox:
+    """A number field that starts empty. Gradio's Number shows an untouched field as 0 and sends 0,
+    which the model would read as a real 0; a blank text box is sent as missing instead."""
+    return gr.Textbox("", label=label, info=info, visible=visible, max_lines=1,
+                      placeholder="blank = not provided" if label.endswith("(optional)") else "")
+
+
 def field_label(feature: str, text: str = "") -> str:
     name = FIELD_NAMES.get(feature, feature) + text
     if feature in core.REQUIRED_INPUTS:
@@ -73,6 +82,10 @@ def applicant_card(*inputs) -> str:
         if v in (None, "", NOT_PROVIDED) or not (used(feature) or feature in ("AGE_YEARS", "EMPLOYMENT_YEARS")
                                                 and used("DAYS_BIRTH" if feature == "AGE_YEARS" else "DAYS_EMPLOYED")):
             continue
+        try:  # number fields arrive as text
+            v = float(str(v).replace(",", "")) if INPUT_FEATURES.index(feature) < 11 else v
+        except ValueError:
+            pass
         if isinstance(v, (int, float)):
             v = f"{v:,.0f}" if abs(v) >= 1000 else f"{v:g}"
         items.append(f"<div><span>{FIELD_NAMES.get(feature, feature)}:</span> <b>{v}</b></div>")
@@ -91,6 +104,19 @@ def collect(ext1, ext2, ext3, income, credit, annuity, goods, age, emp_years,
     def cat(feature, v):
         return None if v in (None, NOT_PROVIDED) else CAT[feature][v]
 
+    def number(feature, v):  # blank -> missing (never 0); a typed 0 stays 0
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        try:
+            return float(str(v).replace(",", "").strip())
+        except ValueError:
+            raise gr.Error(f"{FIELD_NAMES.get(feature, feature)} must be a number, got {str(v)[:20]!r}.")
+
+    ext1, ext2, ext3 = number("EXT_SOURCE_1", ext1), number("EXT_SOURCE_2", ext2), number("EXT_SOURCE_3", ext3)
+    income, credit = number("AMT_INCOME_TOTAL", income), number("AMT_CREDIT", credit)
+    annuity, goods = number("AMT_ANNUITY", annuity), number("AMT_GOODS_PRICE", goods)
+    age, emp_years = number("AGE_YEARS", age), number("EMPLOYMENT_YEARS", emp_years)
+    fam, children = number("CNT_FAM_MEMBERS", fam), number("CNT_CHILDREN", children)
     car = yes_no("FLAG_OWN_CAR", own_car)
     values = {
         "EXT_SOURCE_1": ext1, "EXT_SOURCE_2": ext2, "EXT_SOURCE_3": ext3,
@@ -124,7 +150,8 @@ def shap_chart(factors: list[dict]) -> go.Figure:
         orientation="h",
         marker_color=["#ef4444" if f["shap_value"] > 0 else "#22c55e" for f in factors],
         marker_cornerradius=4,
-        customdata=["missing" if f["feature_value"] is None else f"{f['feature_value']:.4g}" for f in factors],
+        customdata=["missing" if f["feature_value"] is None else core._fmt(f["feature_value"], f["feature"])
+                    if f["feature"] in core.CATEGORIES else f"{f['feature_value']:.4g}" for f in factors],
         hovertemplate="%{y}<br>value: %{customdata}<br>SHAP: %{x:+.3f}<extra></extra>",
     ))
     fig.update_layout(
@@ -138,13 +165,21 @@ def shap_chart(factors: list[dict]) -> go.Figure:
     return fig
 
 
+def score_error(message: str) -> str:
+    for feature, name in FIELD_NAMES.items():  # "EXT_SOURCE_2=5 outside ..." -> "Credit bureau score 2 = 5 outside ..."
+        message = message.replace(f"{feature}=", f"{name} = ")
+    return f"<div class='warn'><b>Could not score this applicant.</b> {html.escape(message)}</div>"
+
+
 def run_score(*inputs):
+    """Decision card, ratios and SHAP chart. On bad input all three are cleared, so an old result
+    is never left next to the new inputs."""
     try:
         raw = collect(*inputs)
         s = core.score(raw)
         e = core.explain(raw)
-    except core.InputError as err:
-        raise gr.Error(str(err))
+    except (core.InputError, gr.Error) as err:
+        return score_error(getattr(err, "message", None) or str(err)), "", None
     d = s["derived"]
     names = {"CREDIT_INCOME_RATIO": ("Credit-to-income", "{:.2f}"),
              "ANNUITY_INCOME_RATIO": ("Annuity-to-income", "{:.3f}"),
@@ -158,11 +193,18 @@ def run_score(*inputs):
     return badge(s["decision"], s["default_probability_pct"]), details, shap_chart(e["top_factors"])
 
 
+AGENT_PLACEHOLDER = "<div class='muted'>Ask a question to see the agent's answer.</div>"
+
+
+def clear_agent_answer():
+    return AGENT_PLACEHOLDER, ""
+
+
 def run_ask(question, *inputs):
     """Streams the LangGraph run: the deterministic result appears as soon as the applicant is
     scored, then each LLM draft and guardrail decision, then the final answer."""
     if not question or not question.strip():
-        raise gr.Error("Enter a question first.")
+        raise gr.Error("Type a question, or click one of the sample questions.")
     try:
         steps = core.ask_stream(collect(*inputs), question[:1000])
         for state in steps:
@@ -180,13 +222,18 @@ def run_ask(question, *inputs):
                      for d in state.get("draft_log", []) if d["violation"] and d["violation"] != "was empty"]
             if state.get("retry_skipped"):
                 trace.append("retry skipped: not enough time before the limit")
-            if state.get("llm_error"):
+            quota = state.get("llm_error") == core.QUOTA_ERROR
+            if state.get("llm_error") and not quota:
                 trace.append(f"LLM unavailable: {state['llm_error']}")
             if state["answer"]:
                 narrative = state["answer"].split("\n\n", 1)[-1][len(fact):].strip()
                 source = (f"Narrative written by the local LLM ({core.LLM_NAME})" if state["llm_used"]
+                          else "Fixed answer for this type of question (the LLM is not used for it)"
+                          if state.get("fixed_answer")
                           else "Narrative from the deterministic fallback (LLM unavailable or its drafts failed the guardrails)")
                 body = f"{fact} {narrative}\n\n<sub>{source}</sub>"
+                if quota:
+                    body += f"\n\n> ⚠️ {core.QUOTA_MESSAGE}"
             else:
                 body = f"{fact}\n\n⏳ *Agent is {'writing a narrative' if core.llm else 'finishing'}…*"
             log = ("\n\n<sub>" + " · ".join(trace) + "</sub>") if trace else ""
@@ -451,24 +498,24 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                                    "Blank fields use typical values from the training data. ")
                                 + "Ratios are computed from the amounts you enter.</div>")
                         with gr.Row():
-                            ext1 = gr.Number(None, label=field_label("EXT_SOURCE_1", ", 0-1"), minimum=0, maximum=1, step=0.01)
-                            ext2 = gr.Number(None, label=field_label("EXT_SOURCE_2", ", 0-1"), minimum=0, maximum=1, step=0.01)
+                            ext1 = num(field_label("EXT_SOURCE_1", ", 0-1"))
+                            ext2 = num(field_label("EXT_SOURCE_2", ", 0-1"))
                         with gr.Row():
-                            ext3 = gr.Number(None, label=field_label("EXT_SOURCE_3", ", 0-1"), minimum=0, maximum=1, step=0.01)
-                            income = gr.Number(None, label=field_label("AMT_INCOME_TOTAL"), minimum=1)
+                            ext3 = num(field_label("EXT_SOURCE_3", ", 0-1"))
+                            income = num(field_label("AMT_INCOME_TOTAL"))
                         with gr.Row():
-                            credit = gr.Number(None, label=field_label("AMT_CREDIT"), minimum=1)
-                            annuity = gr.Number(None, label=field_label("AMT_ANNUITY"), minimum=1)
+                            credit = num(field_label("AMT_CREDIT"))
+                            annuity = num(field_label("AMT_ANNUITY"))
                         with gr.Row():
-                            goods = gr.Number(None, label=field_label("AMT_GOODS_PRICE"), minimum=1)
-                            emp = gr.Number(None, label=field_label("EMPLOYMENT_YEARS"), minimum=0, maximum=60,
+                            goods = num(field_label("AMT_GOODS_PRICE"))
+                            emp = num(field_label("EMPLOYMENT_YEARS"),
                                             info="Blank if not currently employed (pensioner or unemployed).")
                         with gr.Row():
-                            age = gr.Number(None, label="Age (years)", minimum=18, maximum=100,
+                            age = num("Age (years)",
                                             visible=used("AGE_YEARS") or used("DAYS_BIRTH"))
-                            fam = gr.Number(None, label="Family members", minimum=1, maximum=20, precision=0,
+                            fam = num("Family members",
                                             visible=used("CNT_FAM_MEMBERS"))
-                            kids = gr.Number(None, label="Children", minimum=0, maximum=19, precision=0,
+                            kids = num("Children",
                                              visible=used("CNT_CHILDREN"))
                         with gr.Accordion("Applicant profile", open=False):
                             def choice(feature, label):
@@ -511,11 +558,11 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                     gr.HTML("<h3 style='font-size:1em'>Sample Questions</h3>")
                     with gr.Row():
                         qbtns = [gr.Button(q, size="sm", elem_classes="qpill", scale=0) for q in SAMPLE_QUESTIONS]
-                    question = gr.Textbox(SAMPLE_QUESTIONS[0], label="Your Question", lines=3, max_length=1000)
+                    question = gr.Textbox("", placeholder=SAMPLE_QUESTIONS[0], label="Your Question", lines=3, max_length=1000)
                     ask_btn = gr.Button("Ask Agent", variant="primary", size="lg")
                 with gr.Column(elem_classes="card"):
                     gr.HTML("<h3>Agent Answer</h3>")
-                    agent_decision = gr.HTML("<div class='muted'>Ask a question to see the agent's answer.</div>")
+                    agent_decision = gr.HTML(AGENT_PLACEHOLDER)
                     agent_md = gr.Markdown()
 
     inputs = [ext1, ext2, ext3, income, credit, annuity, goods, age, emp, fam, kids,
@@ -531,7 +578,11 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
         if PAGES[i] == "AI Agent":
             ev.then(applicant_card, inputs, applicant_html, show_progress="hidden", queue=False)
 
-    score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_name="score", api_visibility="undocumented")
+    score_btn.click(run_score, inputs, [decision_html, details_md, shap_plot], api_name="score",
+                    api_visibility="undocumented", scroll_to_output=True)
+    # #3: a changed applicant clears the agent's old answer
+    for field in inputs:
+        field.change(clear_agent_answer, outputs=[agent_decision, agent_md], queue=False, show_progress="hidden")
     example_btn.click(lambda: [EXAMPLE[k] for k in ("ext1", "ext2", "ext3", "income", "credit", "annuity", "goods",
                                                     "age", "emp", "fam", "kids", "contract", "income_type",
                                                     "education", "family", "housing", "occupation", "own_car",
@@ -539,7 +590,7 @@ with gr.Blocks(title="Credit Decisioning System", analytics_enabled=False) as de
                       outputs=inputs, api_name="example", api_visibility="undocumented")
     for b, q in zip(qbtns, SAMPLE_QUESTIONS):
         b.click(lambda q=q: q, outputs=question, show_progress="hidden", queue=False)
-    ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md],
+    ask_btn.click(run_ask, [question] + inputs, [agent_decision, agent_md], scroll_to_output=True,
                   concurrency_limit=1, api_name="ask", api_visibility="undocumented")
 
     demo.load(dashboard, outputs=[dash, dash_details])
